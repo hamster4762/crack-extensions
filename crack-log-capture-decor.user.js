@@ -738,7 +738,8 @@
             if (!target) return;
             event.preventDefault(); event.stopImmediatePropagation();
             if (!picking.start) { picking.start = target; label.textContent = `끝 ${unitLabel}을 선택하세요`; positionOutline(); return; }
-            const all = bubbles().flatMap(bubble => (mode === 'block' ? [{ node: bubble, nodes: [bubble] }] : paragraphUnits(bubble)).map(unit => ({ ...unit, bubble })));
+            const searchList = bubble => !!bubble.closest('[data-message-group-id]')?.getAttribute('data-message-group-id')?.startsWith('search:');
+            const all = bubbles().filter(bubble => searchList(bubble) === searchList(picking.start.bubble)).flatMap(bubble => (mode === 'block' ? [{ node: bubble, nodes: [bubble] }] : paragraphUnits(bubble)).map(unit => ({ ...unit, bubble })));
             const start = all.findIndex(unit => unit.node === picking.start.node), end = all.findIndex(unit => unit.node === target.node);
             if (start < 0 || end < 0) { stopPicking(); alert('선택한 대화가 화면에서 사라졌습니다. 로딩된 대화 구간을 다시 선택해주세요.'); return; }
             const selected = [];
