@@ -2,7 +2,7 @@
 // @name         크랙 로그 캡처&꾸미기
 // @namespace    https://crack.wrtn.ai/
 // @icon         data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20x%3D%223%22%20y%3D%225%22%20width%3D%2218%22%20height%3D%2215%22%20rx%3D%223%22%2F%3E%3Cpath%20d%3D%22m8%205%201-3h6l1%203%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212.5%22%20r%3D%224%22%2F%3E%3C%2Fsvg%3E
-// @version      1.3.0
+// @version      1.3.1
 // @description  채팅의 화면 서식을 유지하여 편집하고 이미지로 저장합니다. (version 관리방식: 크랙UI변경.기능추가및수정.버그수정)
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
@@ -1224,6 +1224,8 @@
         const loadedFontRules = new Set(), fontPromises = new Map();
         const sharedSourceFaces = [];
         let sourcePaper = '#ffffff';
+        // '원문 유지'일 때 텍스트 상자·제목이 쓸 글꼴. 대화를 불러온 뒤 원문 지문의 글꼴로 정한다.
+        let sourceFont = FONTS.source.family;
         for (let node = entries[0].bubble; node; node = node.parentElement) {
             const color = getComputedStyle(node).backgroundColor;
             if (color !== 'transparent' && !/rgba\([^)]*,\s*0\s*\)/.test(color)) { sourcePaper = compatibleColors(color, context); break; }
@@ -1319,7 +1321,7 @@
             if (value.paper) page.style.setProperty('--paper-color', value.paper); else page.style.removeProperty('--paper-color');
             page.style.backgroundColor = value.paper || sourcePaper;
             page.style.setProperty('--body-color', value.dialogueColor || sourceInk);
-            page.style.setProperty('--body-font', FONTS[value.font]?.family || FONTS.serif.family);
+            page.style.setProperty('--body-font', value.font === 'source' ? sourceFont : FONTS[value.font]?.family || FONTS.serif.family);
             if (value.font === 'source') page.style.removeProperty('--log-font'); else page.style.setProperty('--log-font', FONTS[value.font].family);
             page.style.setProperty('--log-size', `${value.fontSize}px`);
             for (const kind of ['narration', 'dialogue']) {
@@ -1679,7 +1681,6 @@
             item.style.left = `${Math.max(8, page.offsetWidth - item.offsetWidth - 24)}px`;
             item.style.top = `${clamp((w.innerHeight * .45 - page.getBoundingClientRect().top) / zoom, 10, Math.max(10, page.offsetHeight - item.offsetHeight - 10))}px`;
             closePanels(); selectItem(item); constrainItems(); commit();
-            if (kind === 'text' && config.font === 'source') prepareFont('serif');
         }
         function styleText(item, options) {
             item.dataset.color = options.color;
@@ -1814,7 +1815,7 @@
             } catch (error) { if (frame.isConnected) { status.textContent = `글꼴을 추가하지 못했습니다. ${error.message}`; status.classList.add('error'); } }
             finally { if (frame.isConnected) $('#font-submit').disabled = false; }
         });
-        on($('#title-form'), 'submit', event => { event.preventDefault(); choose('title', $('#title-value').value); closePanels(); if (config.font === 'source' && config.title.trim()) prepareFont('serif'); });
+        on($('#title-form'), 'submit', event => { event.preventDefault(); choose('title', $('#title-value').value); closePanels(); });
         on($('#remove-title'), 'click', () => choose('title', ''));
         for (const group of [...new Set(Object.values(STICKERS).map(item => item.group)), '내 스티커']) {
             const button = d.createElement('button'); button.textContent = group; button.dataset.group = group; button.setAttribute('aria-pressed', 'false'); on(button, 'click', () => showStickers(group)); $('#sticker-tabs').appendChild(button);
@@ -2179,7 +2180,6 @@
             try {
                 const value = config;
                 await ensureFont(value.font, null, true);
-                if (value.font === 'source' && (config.title.trim() || layers.querySelector('.text-box'))) await ensureFont('serif', null, true);
                 const sourceCSS = await sourceFontCSS(context, page.textContent, true);
                 if (!frame.isConnected) return;
                 if (sourceCSS) $('#source-fonts').textContent = sourceCSS;
@@ -2288,6 +2288,9 @@
             const decodes = [...messages.querySelectorAll('img')].map(image => image.decode().catch(() => {}));
             await Promise.all(decodes);
             if (!frame.isConnected) return;
+            // 아직 글꼴을 바꾸기 전이라 계산된 글꼴이 원문 그대로다. 지문이 없으면 대사 글꼴을 쓴다.
+            const sourceText = messages.querySelector('[data-rk-text=narration]') || messages.querySelector('[data-rk-text=dialogue]');
+            if (sourceText) sourceFont = w.getComputedStyle(sourceText).fontFamily;
             fontOptions(); makeChoices(); themeChoices(); showStickers('도형'); render();
             await loadUsedFonts(page, d);
             if (!frame.isConnected) return;
