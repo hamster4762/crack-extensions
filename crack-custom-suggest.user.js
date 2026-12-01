@@ -12,6 +12,8 @@
 // @grant        unsafeWindow
 // @connect      auth.openai.com
 // @connect      api.openai.com
+// @updateURL    https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-custom-suggest.user.js
+// @downloadURL  https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-custom-suggest.user.js
 // ==/UserScript==
 
 /*
