@@ -390,7 +390,8 @@ ${dirs}
     // 사용자가 바꿀 수 없는 출력 형식. 응답을 카드로 나누는 데 필요하다.
     const OUTPUT_RULE = `# 출력 형식
 다른 말 없이 JSON 배열만, 들여쓰기·줄바꿈 없이 한 줄로 출력한다.
-[{"direction": "맡은 전개 이름", "text": "후보 본문"}]
+[{"direction": "후보의 핵심 행동을 담은 짧은 제목", "text": "후보 본문"}]
+direction은 전개 이름 없이 제목만 쓴다. 예: 비밀을 털어놓기
 text 안의 문단은 빈 줄로 구분한다.`;
 
     function buildPrompt(ctx, request) {
