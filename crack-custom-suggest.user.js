@@ -21,17 +21,20 @@
  * ├─ settings                                      // 없으면 기본값
  * │  ├─ guide
  * │  │  ├─ mode: 'basic' | 'custom'                // 사용할 지침 (기본 지침 / 내 지침)
- * │  │  ├─ count: 1~5                              // 답변 개수
- * │  │  ├─ para: [min, max]                        // 지문 문단 수
- * │  │  ├─ sentences: 1~5                          // 지문 문단당 문장 수(내외)
- * │  │  ├─ line: [min, max]                        // 대사 수
- * │  │  ├─ dirs: (presetId | { text })[]           // 답변별 전개 5칸. 앞에서 count칸 사용
+ * │  │  ├─ count: 1~10                             // 답변 개수
+ * │  │  ├─ para: [min, max]                        // 지문 문단 수 (1~10)
+ * │  │  ├─ sentences: 1~10                         // 지문 문단당 문장 수(내외)
+ * │  │  ├─ line: [min, max]                        // 대사 수 (0~10)
+ * │  │  ├─ dirs: (presetId | { text } | null)[]    // 답변별 전개. 앞에서 count칸 사용, 없는 칸은 첫 프리셋
  * │  │  └─ custom: string                          // 내 지침 전문
  * │  ├─ context
  * │  │  ├─ turns: 1~50                             // 최근 대화 턴 수
  * │  │  ├─ profile: boolean                        // 대화프로필 포함
  * │  │  ├─ note: boolean                           // 유저노트 포함
- * │  │  └─ rpHistory: boolean                      // 응답 속 <!-- --> RP 기록 포함
+ * │  │  └─ rp                                      // 응답 속 <!-- --> RP 기록
+ * │  │     ├─ depth: 2~4                           // 나누는 헤더 단계 (2 = ##까지)
+ * │  │     ├─ full: boolean                        // 전문 포함. 켜면 sections는 쓰지 않음
+ * │  │     └─ sections: string[]                   // 포함할 항목(헤더 경로 '상위 › 하위')
  * │  └─ historyLimit: 5~50                         // 기록 최대 보관 수
  * └─ chatgpt                                       // ChatGPT 구독 연결(SIWC). 토큰 갱신이 설정 저장과 겹치지 않게 따로 저장
  *    ├─ hostId: string                             // 이 설치본의 고정 ID (비밀값 아님)
@@ -81,14 +84,21 @@
         ['mood', '묘사에 머물기', '사건보다 분위기와 내면을 그린다'],
     ];
     const preset = id => PRESETS.find(p => p[0] === id);
-    const PARA_OPTS = [[1, 3], [2, 4], [3, 5]];
-    const LINE_OPTS = [[0, 1], [0, 3], [0, 5]];
-    const RANGE_LIMIT = { para: [1, 8], line: [0, 8] };
+    // 기본 지침 선택지. 값은 숫자 또는 [최소, 최대]. '직접'은 limit 안에서 고른다.
+    const CHOICES = {
+        count: { opts: [1, 3, 5], limit: [1, 10], unit: '답변' },
+        para: { opts: [[2, 4], [3, 5], [4, 5]], limit: [1, 10] },
+        sentences: { opts: [2, 3, 4], limit: [1, 10], unit: '문장' },
+        line: { opts: [[0, 1], [0, 3], [0, 5]], limit: [0, 10] },
+    };
     const DEFAULTS = {
-        guide: { mode: 'basic', count: 3, para: [2, 4], sentences: 3, line: [0, 3], dirs: ['active', 'careful', 'twist', 'emotion', 'light'], custom: '' },
-        context: { turns: 4, profile: true, note: true, rpHistory: false },
+        guide: { mode: 'basic', count: 3, para: [3, 5], sentences: 3, line: [0, 3], dirs: ['active', 'careful', 'twist', 'emotion', 'light'], custom: '' },
+        context: { turns: 4, profile: true, note: true, rp: { depth: 2, full: false, sections: [] } },
         historyLimit: 20,
     };
+    // 기본값보다 칸이 많아지면 남는 칸은 첫 프리셋으로 시작한다.
+    const defaultDir = i => DEFAULTS.guide.dirs[i] ?? PRESETS[0][0];
+    const dirAt = i => S.guide.dirs[i] ?? defaultDir(i);
     const EFFORT_LABELS = { default: '기본', none: '없음', minimal: '최소', low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대' };
 
     class SuggestError extends Error {
@@ -288,14 +298,54 @@
         const messages = turns.flatMap((turn, i) => turn.map(m => [`${i + 1}턴 · ${m.role === 'user' ? 'USER' : 'AI'}`, m.text]));
         return messages.map(([head, text], i) => `[${head}${i === messages.length - 1 ? ' · 마지막' : ''}]\n${text}`).join('\n\n');
     }
-    const rpText = turns => turns.flat().flatMap(m => m.notes).join('\n\n');
+    const rpNotesOf = turns => turns.flat().flatMap(m => m.notes);
+
+    // RP 기록 하나를 depth 단계 이하의 마크다운 헤더로 나눈다. key는 상위 헤더까지 이은 경로다.
+    // 헤더 줄만 있고 내용이 없는 항목(하위 헤더만 가진 상위 헤더)은 뺀다.
+    function rpSections(note, depth) {
+        const sections = [], path = [];
+        let current = { key: '(헤더 없음)', lines: [] };
+        for (const line of note.split('\n')) {
+            const match = /^\s{0,3}(#{1,6})\s*(.*?)\s*#*\s*$/.exec(line);
+            if (match && match[1].length <= depth && match[2]) {
+                sections.push(current);
+                path.length = match[1].length - 1;
+                path[match[1].length - 1] = match[2];
+                current = { key: path.filter(Boolean).join(' › '), lines: [line], header: true };
+            } else current.lines.push(line);
+        }
+        sections.push(current);
+        return sections
+            .filter(s => s.lines.slice(s.header ? 1 : 0).join('\n').trim())
+            .map(s => ({ key: s.key, text: s.lines.join('\n').trim() }));
+    }
+    // 최근 턴의 RP 기록에서 항목별로 모은다. 처음 나온 순서를 지킨다.
+    function rpGroups(turns) {
+        const groups = new Map();
+        for (const note of rpNotesOf(turns)) {
+            for (const section of rpSections(note, S.context.rp.depth)) {
+                if (!groups.has(section.key)) groups.set(section.key, []);
+                groups.get(section.key).push(section.text);
+            }
+        }
+        return groups;
+    }
+    const rpActive = () => S.context.rp.full || S.context.rp.sections.length > 0;
+    // 요청에 넣을 RP 기록: 전문이면 전부, 아니면 고른 항목만 기록 순서대로.
+    function rpSelected(turns) {
+        const rp = S.context.rp, notes = rpNotesOf(turns);
+        if (rp.full) return notes.join('\n\n');
+        const on = new Set(rp.sections);
+        return notes.map(note => rpSections(note, rp.depth).filter(s => on.has(s.key)).map(s => s.text).join('\n\n'))
+            .filter(Boolean).join('\n\n');
+    }
 
     // 자료는 태그로 감싸 지침과 섞이지 않게 한다.
     function contextText(ctx) {
-        const c = S.context, turns = ctx.turns.slice(-c.turns), blocks = [];
+        const c = S.context, turns = ctx.turns.slice(-c.turns), blocks = [], rp = rpSelected(turns);
         if (c.profile) blocks.push(['USER캐릭터', ctx.profile.text || '없음']);
         if (c.note) blocks.push(['유저노트', ctx.note || '없음']);
-        if (c.rpHistory) blocks.push(['RP기록', rpText(turns) || '없음']);
+        if (rp) blocks.push(['RP기록', rp]);
         blocks.push(['최근대화', chatText(turns) || '없음']);
         return `# 자료\n\n${blocks.map(([tag, body]) => `<${tag}>\n${body}\n</${tag}>`).join('\n\n')}`;
     }
@@ -308,7 +358,7 @@
 
     function basicGuide() {
         const g = S.guide;
-        const dirs = g.dirs.slice(0, g.count).map((d, i) => `${i + 1}. ${dirText(d)}`).join('\n');
+        const dirs = Array.from({ length: g.count }, (_, i) => `${i + 1}. ${dirText(dirAt(i))}`).join('\n');
         return `# 역할
 롤플레이 채팅에서 USER가 다음에 보낼 메시지 후보 ${g.count}개를 쓴다. 후보는 <최근대화>의 '마지막' 메시지에 이어지는 장면이다.
 
@@ -459,7 +509,6 @@ text 안의 문단은 빈 줄로 구분한다.`;
     const gpt = {
         pending: null,  // 로그인 진행 값. 이 탭 메모리에만 둔다.
         models: null,   // 계정에서 쓸 수 있는 모델. 필요할 때 불러온다.
-        jwks: null, jwksExpiresAt: 0,
         read: () => ({ hostId: '', clientId: '', refreshToken: '', accessToken: '', expiresAt: 0, model: '', effort: 'default', ...GM_getValue('chatgpt', {}) }),
         // 스키마에 적힌 값만 저장한다.
         write({ hostId, clientId, refreshToken, accessToken, expiresAt, model, effort }) {
@@ -515,12 +564,9 @@ text 안의 문단은 빈 줄로 구분한다.`;
                 const header = parse(parts[0]);
                 if (header.alg !== 'RS256' || !header.kid || header.crit) invalid('지원하지 않는 서명 형식');
                 step = '서명 키 조회';
-                if (!this.jwks || this.jwksExpiresAt < Date.now() || !this.jwks.keys.some(key => key.kid === header.kid)) {
-                    this.jwks = parseJSON(await openaiHttp(`${SIWC_ISSUER}/.well-known/jwks.json`), 'JWKS');
-                    if (!Array.isArray(this.jwks.keys)) { this.jwks = null; invalid('JWKS keys 배열이 없음'); }
-                    this.jwksExpiresAt = Date.now() + 3600000;
-                }
-                const keys = this.jwks.keys.filter(key => key.kid === header.kid && key.kty === 'RSA' && (!key.use || key.use === 'sig') && (!key.alg || key.alg === 'RS256'));
+                const jwks = parseJSON(await openaiHttp(`${SIWC_ISSUER}/.well-known/jwks.json`), 'JWKS');
+                if (!Array.isArray(jwks.keys)) invalid('JWKS keys 배열이 없음');
+                const keys = jwks.keys.filter(key => key.kid === header.kid && key.kty === 'RSA' && (!key.use || key.use === 'sig') && (!key.alg || key.alg === 'RS256'));
                 if (keys.length !== 1) invalid('일치하는 서명 키를 하나로 확정할 수 없음');
                 step = '서명 검증';
                 const key = await crypto.subtle.importKey('jwk', keys[0], { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
@@ -558,7 +604,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
 
         async complete(value) {
             const pending = this.pending;
-            if (!pending || pending.consumed || pending.expiresAt < Date.now()) throw new SuggestError('로그인 시도가 없거나 10분이 지나 만료됐어요. 1번부터 다시 진행하세요.');
+            if (!pending || pending.expiresAt < Date.now()) throw new SuggestError('로그인 시도가 없거나 10분이 지나 만료됐어요. 1번부터 다시 진행하세요.');
             let callback;
             try { callback = new URL(value); } catch { throw new SuggestError('주소창의 전체 주소를 붙여 넣으세요. (127.0.0.1:1455로 시작)'); }
             const expected = new URL(SIWC_CALLBACK);
@@ -576,8 +622,9 @@ text 안의 문단은 빈 줄로 구분한다.`;
             if (!query.get('code')) throw new SuggestError('붙여 넣은 주소에 인증 코드가 없어요. 1번부터 다시 진행하세요.');
             if (!clientId || clientId === 'dynamic_agent_client') throw new SuggestError('붙여 넣은 주소에 발급된 client_id가 없어요. 1번부터 다시 진행하세요.');
             if (issued && issued !== clientId) throw new SuggestError('붙여 넣은 주소의 client_id가 이번 로그인 시도와 달라요.');
-            // 코드는 한 번만 쓴다.
-            pending.consumed = true;
+            // 인증 코드는 한 번만 쓸 수 있으므로 이 로그인 시도는 여기서 끝낸다.
+            this.pending = null;
+            this.models = null;
             await this.lock(async () => {
                 const state = this.read();
                 // 교환에 실패해도 발급된 client ID는 재로그인에 쓴다.
@@ -588,8 +635,6 @@ text 안의 문단은 빈 줄로 구분한다.`;
                 Object.assign(state, await this.tokensFrom(data, clientId, pending.nonce));
                 this.write(state);
             });
-            this.pending = null;
-            this.models = null;
         },
 
         async accessToken(signal) {
@@ -657,16 +702,15 @@ text 안의 문단은 빈 줄로 구분한다.`;
             });
         },
 
-        async generate(prompt, signal, onPartial) {
+        // 실패하면 그때까지 받은 글을 error.partial에 담아 던진다.
+        async generate(prompt, signal) {
             const { model, effort } = this.read();
             if (!model) throw new SuggestError('설정 › 연결에서 모델을 선택하세요.', { code: 'NO_AUTH' });
             const token = await this.accessToken(signal);
             let buffer = '', completed = false, output = '', usage = null;
+            // 출력 조각은 도착 순서대로 쌓인다.
             const parts = new Map();
-            const partial = () => [...parts.entries()].sort(([a], [b]) => {
-                const [ao, ac] = a.split(':').map(Number), [bo, bc] = b.split(':').map(Number);
-                return ao - bo || ac - bc;
-            }).map(([, value]) => value).join('');
+            const partial = () => [...parts.values()].join('');
             const event = block => {
                 const lines = block.replace(/^﻿/, '').split(/\r\n|\r|\n/);
                 const value = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
@@ -679,7 +723,6 @@ text 안의 문단은 빈 줄로 구분한다.`;
                     const key = `${data.output_index}:${data.content_index}`;
                     if (type === 'response.output_text.delta' && typeof data.delta === 'string') parts.set(key, (parts.get(key) || '') + data.delta);
                     if (type === 'response.output_text.done' && typeof data.text === 'string') parts.set(key, data.text);
-                    onPartial?.(partial());
                 }
                 if (type === 'response.completed') {
                     if (data.response?.status !== 'completed') throw new SuggestError('OpenAI 응답의 완료 상태가 올바르지 않아요.');
@@ -714,13 +757,14 @@ text 안의 문단은 빈 줄로 구분한다.`;
                     }).catch(() => {});
                     error.message = `ChatGPT 접근 토큰이 만료됐어요. 다시 생성하면 인증을 갱신해요.\n${error.message}`;
                 }
+                error.partial = partial();
                 throw error;
             });
             if (buffer.trim()) event(buffer);
             if (!output.trim()) output = partial();
             if (!completed || !output.trim()) {
                 throw new SuggestError(!response.characters ? 'OpenAI 응답 본문이 비어 있어요.'
-                    : !completed ? 'OpenAI 응답 수신은 끝났지만 완료 신호를 받지 못했어요.' : 'OpenAI 응답은 완료됐지만 텍스트가 없어요.');
+                    : !completed ? 'OpenAI 응답 수신은 끝났지만 완료 신호를 받지 못했어요.' : 'OpenAI 응답은 완료됐지만 텍스트가 없어요.', { partial: output });
             }
             return { text: output.trim(), usage };
         },
@@ -736,7 +780,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
         const chat = tokens(chatText(turns) || '없음');
         const profile = c.profile ? tokens(ctx.profile.text || '없음') : 0;
         const note = c.note ? tokens(ctx.note || '없음') : 0;
-        const rp = c.rpHistory ? tokens(rpText(turns) || '없음') : 0;
+        const rp = tokens(rpSelected(turns));
         const guide = tokens(guideText() + OUTPUT_RULE);
         const out = g.count * ((g.para[0] + g.para[1]) / 2 * g.sentences * 45 +(g.line[0] + g.line[1]) / 2 * 35) / CHARS_PER_TOKEN + 40;
         return { chat, profile, note, rp, guide, input: chat + profile + note + rp + guide, out };
@@ -935,18 +979,32 @@ text 안의 문단은 빈 줄로 구분한다.`;
         .rng { display: grid; grid-template-columns: auto auto; align-items: center; gap: 8px 12px; padding: 8px 10px; font-size: 13px; color: var(--sub); }
 
         .src { border: 1px solid var(--line-soft); border-radius: 10px; margin-bottom: 10px; overflow: hidden; }
-        .src-head { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 14px; }
+        .src-head { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 10px 8px 12px; cursor: pointer; }
+        .src-head:hover .chev { color: var(--text); }
+        .src-head .chev { color: var(--dim); }
         .src-head .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
         .src-head .tx { flex: 1; min-width: 0; }
         .src-head .tt { display: flex; align-items: center; gap: 2px; font-size: 13.5px; font-weight: 600; }
         .src-head small { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .src-body { border-top: 1px solid var(--line-soft); background: var(--bg); }
-        .src-body pre { margin: 0; padding: 10px 14px 4px; white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 12.5px; color: var(--sub);
-            max-height: 5.6em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 50%, transparent); mask-image: linear-gradient(#000 50%, transparent); }
-        .src-body.open pre { max-height: 260px; overflow-y: auto; -webkit-mask-image: none; mask-image: none; }
-        .src-body .more { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 28px; color: var(--muted); font-size: 12px; }
-        .src-body .more:hover { color: var(--text); }
-        .src.off .src-body { opacity: .4; }
+        .src.off .src-body { opacity: .5; }
+        .view { margin: 0; padding: 10px 14px; white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 12.5px; color: var(--sub);
+            max-height: 300px; overflow-y: auto; user-select: text; }
+        .chips { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 45%; }
+        .chip { height: 22px; line-height: 22px; padding: 0 8px; border-radius: 99px; background: var(--raised); color: var(--sub); font-size: 12px;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+        .chip.more, .chip.none { flex: none; background: none; color: var(--muted); padding: 0 2px; }
+        .rp-row { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 10px 0 14px; border-top: 1px solid var(--line-soft); }
+        .rp-row:first-child { border-top: 0; }
+        .rp-row.full { border-top: 1px solid var(--line); }
+        .rp-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 42px; text-align: left; }
+        .rp-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .rp-name small { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+        .rp-name .i { color: var(--dim); }
+        .rp-row.off .rp-name > span { color: var(--muted); }
+        .rp-view { border-top: 1px dashed var(--line-soft); }
+        .tg:disabled { opacity: .4; cursor: default; }
+        .empty-line { padding: 12px 14px; font-size: 12.5px; color: var(--muted); }
         .note-line { min-height: 20px; font-size: 12px; color: var(--muted); }
         .note-line.err-text { color: var(--err); white-space: pre-wrap; }
 
@@ -1005,12 +1063,14 @@ text 안의 문단은 빈 줄로 구분한다.`;
     // ───────────────────────── 상태 ─────────────────────────
     const R = {
         room: '',
-        ctx: null, ctxRoom: '', ctxAt: 0, ctxLoading: null, ctxError: '',  // 설정·팝오버의 입력량 계산용(최근 50턴)
-        panel: 'none', results: [], error: null, abort: null, startedAt: 0, lastRequest: '', anchor: null,
-        forceCustom: { para: false, line: false },
-        float: '', tab: 'guide', rawItem: null, rawView: 'in',
-        login: { busy: false, message: '', error: false },
+        // 추천 답변 패널
+        panel: 'none', results: [], abort: null, lastRequest: '', anchor: null,
+        // 설정창: '직접'을 고른 항목, 열린 떠 있는 레이어, 기록 원문 보기, 연결 작업 중
+        forceCustom: { count: false, para: false, sentences: false, line: false },
+        float: '', rawItem: null, rawView: 'in', connBusy: false,
     };
+    // 설정창·팝오버의 입력량 계산과 맥락 미리보기에 쓰는 최근 50턴 자료. 방마다 1분 동안 다시 쓴다.
+    const stats = { room: '', at: 0, ctx: null, error: '', loading: false };
 
     // ───────────────────────── 화면 뼈대 ─────────────────────────
     const host = document.createElement('div');
@@ -1020,7 +1080,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
         <div class="pop" id="pop" hidden>
             <div id="popReady">
                 <div class="ask">
-                    <input id="req" placeholder="원하는 전개 (선택) · 예: 비밀이 들통나는 전개" maxlength="200" autocomplete="off">
+                    <input id="req" placeholder="(선택) 원하는 전개가 있으면 입력 · 예: 비밀이 들통나는 전개" maxlength="200" autocomplete="off">
                     <button class="ib" id="clearReq" type="button" title="지우기" aria-label="원하는 전개 지우기" style="visibility:hidden">${icon('close')}</button>
                     <button class="btn primary" id="gen" type="button">생성</button>
                 </div>
@@ -1056,7 +1116,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
                             <button type="button" class="mcard" role="radio" data-mode="custom"><span class="radio"></span><span class="mt"><strong>내 지침</strong><small class="num" id="sumCustom"></small></span></button>
                         </div>
                         <div class="scroll" id="basic">
-                            <div class="row"><span class="lab">개수<button class="ib xs" type="button" data-reset="count" title="기본값으로" aria-label="개수 기본값으로">${icon('reset')}</button></span><div class="seg" data-seg="count"></div></div>
+                            <div class="row"><span class="lab">답변 개수<button class="ib xs" type="button" data-reset="count" title="기본값으로" aria-label="답변 개수 기본값으로">${icon('reset')}</button></span><div class="seg" data-seg="count"></div></div>
                             <div class="row"><span class="lab">지문 문단<button class="ib xs" type="button" data-reset="para" title="기본값으로" aria-label="지문 문단 기본값으로">${icon('reset')}</button></span><div class="seg" data-seg="para"></div></div>
                             <div class="row"><span class="lab">문단당 문장<button class="ib xs" type="button" data-reset="sentences" title="기본값으로" aria-label="문단당 문장 기본값으로">${icon('reset')}</button></span><div class="seg" data-seg="sentences"></div></div>
                             <div class="row"><span class="lab">대사<button class="ib xs" type="button" data-reset="line" title="기본값으로" aria-label="대사 기본값으로">${icon('reset')}</button></span><div class="seg" data-seg="line"></div></div>
@@ -1077,37 +1137,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
                     </section>
                     <section class="pane" data-pane="ctx" hidden>
                         <div class="scroll">
-                            <div class="src">
-                                <div class="src-head">
-                                    <span class="sw" style="background:var(--c-chat)"></span>
-                                    <div class="tx"><span class="tt">최근 대화<button class="ib xs" type="button" data-reset="turns" title="기본값으로" aria-label="최근 대화 기본값으로">${icon('reset')}</button></span><small class="num" id="mChat"></small></div>
-                                    <div class="step"><button type="button" data-turns="-1" aria-label="줄이기">${icon('minus')}</button><output id="turns"></output><button type="button" data-turns="1" aria-label="늘리기">${icon('plus')}</button></div>
-                                </div>
-                            </div>
-                            <div class="src" id="srcProfile">
-                                <div class="src-head">
-                                    <span class="sw" style="background:var(--c-profile)"></span>
-                                    <div class="tx"><span class="tt">대화프로필</span><small class="num" id="mProfile"></small></div>
-                                    <input type="checkbox" class="tg" id="cProfile" aria-label="대화프로필 포함">
-                                </div>
-                                <div class="src-body"><pre id="pvProfile"></pre><button class="more" type="button"></button></div>
-                            </div>
-                            <div class="src" id="srcNote">
-                                <div class="src-head">
-                                    <span class="sw" style="background:var(--c-note)"></span>
-                                    <div class="tx"><span class="tt">유저노트</span><small class="num" id="mNote"></small></div>
-                                    <input type="checkbox" class="tg" id="cNote" aria-label="유저노트 포함">
-                                </div>
-                                <div class="src-body"><pre id="pvNote"></pre><button class="more" type="button"></button></div>
-                            </div>
-                            <div class="src" id="srcRp">
-                                <div class="src-head">
-                                    <span class="sw" style="background:var(--c-rp)"></span>
-                                    <div class="tx"><span class="tt">RP 기록</span><small class="num" id="mRp"></small></div>
-                                    <input type="checkbox" class="tg" id="cRp" aria-label="RP 기록 포함">
-                                </div>
-                                <div class="src-body"><pre id="pvRp"></pre><button class="more" type="button"></button></div>
-                            </div>
+                            <div id="ctxCards"></div>
                             <div class="note-line" id="ctxStatus"></div>
                         </div>
                     </section>
@@ -1234,31 +1264,27 @@ text 안의 문단은 빈 줄로 구분한다.`;
     }
 
     // ───────────────────────── 입력량 (설정·팝오버) ─────────────────────────
-    function refreshContext(force = false) {
+    function renderStats() { renderGauge(); renderContext(); renderPopover(); }
+    function refreshContext() {
         const room = R.room;
-        if (!room) return;
-        if (!force && R.ctxRoom === room && (R.ctxLoading || Date.now() - R.ctxAt < 60000)) return;
-        R.ctxRoom = room;
-        R.ctxError = '';
-        const job = R.ctxLoading = loadContext(room, MAX_TURNS).then(ctx => {
-            if (R.ctxLoading !== job) return;
-            R.ctx = ctx; R.ctxAt = Date.now();
-        }).catch(error => {
-            if (R.ctxLoading !== job) return;
-            R.ctx = null; R.ctxError = error.message;
-        }).finally(() => {
-            if (R.ctxLoading !== job) return;
-            R.ctxLoading = null;
-            renderGauge(); renderContext(); renderPopover();
+        if (!room || (stats.room === room && (stats.loading || Date.now() - stats.at < 60000))) return;
+        Object.assign(stats, { room, loading: true, error: '' });
+        renderStats();
+        loadContext(room, MAX_TURNS).then(
+            ctx => { if (stats.room === room) stats.ctx = ctx; },
+            error => { if (stats.room === room) stats.error = error.message; },
+        ).finally(() => {
+            // 기다리는 사이 방을 옮겼으면 버린다.
+            if (stats.room !== room) return;
+            Object.assign(stats, { loading: false, at: Date.now() });
+            renderStats();
         });
-        renderGauge(); renderContext(); renderPopover();
     }
-    const usableCtx = () => (R.ctxRoom === R.room ? R.ctx : null);
 
     function renderGauge() {
-        const e = estimate(usableCtx());
+        const e = estimate(stats.ctx);
         if (!e) {
-            $('#gIn').textContent = R.ctxLoading ? '계산 중' : '—';
+            $('#gIn').textContent = stats.loading ? '계산 중' : '—';
             $('#bar').innerHTML = '';
             $('#gLv').className = 'lv wait'; $('#gLv').textContent = ''; $('#gLv').title = '';
             $('#gOut').textContent = '';
@@ -1289,14 +1315,14 @@ text 안의 문단은 빈 줄로 구분한다.`;
         $('#popReady').hidden = !linked;
         $('#popNeed').hidden = linked;
         const c = S.context, g = S.guide;
-        $('#sum').textContent = [`최근 ${c.turns}턴`, c.profile && '대화프로필', c.note && '유저노트', c.rpHistory && 'RP 기록', g.mode === 'custom' ? '내 지침' : `${g.count}개`].filter(Boolean).join(' · ');
-        const e = estimate(usableCtx());
+        $('#sum').textContent = [`최근 ${c.turns}턴`, c.profile && '대화프로필', c.note && '유저노트', rpActive() && 'RP 기록', g.mode === 'custom' ? '내 지침' : `${g.count}개`].filter(Boolean).join(' · ');
+        const e = estimate(stats.ctx);
         const lv = $('#popLv');
         if (e) {
             const [cls, , hint] = level(e.input);
             lv.className = `lv ${cls}`; lv.textContent = `입력 ${fmtK(e.input)}`; lv.title = hint;
         } else {
-            lv.className = 'lv wait'; lv.textContent = R.ctxLoading ? '입력 계산 중' : ''; lv.title = R.ctxError;
+            lv.className = 'lv wait'; lv.textContent = stats.loading ? '입력 계산 중' : ''; lv.title = stats.error;
         }
     }
     function openPopover() {
@@ -1307,7 +1333,6 @@ text 안의 문단은 빈 줄로 구분한다.`;
         placePopover();
         renderPopover();
         refreshContext();
-        if (gpt.ready) $('#req').focus();
     }
     function closePopover() {
         $('#pop').hidden = true;
@@ -1338,7 +1363,6 @@ text 안의 문단은 빈 줄로 구분한다.`;
         const controller = new AbortController();
         R.abort = controller;
         R.lastRequest = request;
-        R.error = null;
         setPanel('loading');
         const { model, effort } = gpt.read();
         const item = { id: crypto.randomUUID(), at: Date.now(), roomId: room, roomName: '', request,
@@ -1350,26 +1374,24 @@ text 안의 문단은 빈 줄로 구분한다.`;
             if (controller.signal.aborted) throw new SuggestError('요청을 중지했어요.', { code: 'CANCELLED' });
             item.roomName = ctx.name;
             item.input = buildPrompt(ctx, request);
-            const result = await gpt.generate(item.input, controller.signal, text => { item.output = text; });
+            const result = await gpt.generate(item.input, controller.signal);
             item.output = result.text;
             if (result.usage) item.usage = result.usage;
             const list = parseSuggestions(result.text);
             if (R.room === room) { R.results = list; setPanel('done'); }
         } catch (error) {
             item.error = error.message;
-            if (R.room === room) {
-                R.error = error;
-                setPanel(error.code === 'CANCELLED' ? 'none' : 'error');
-            }
+            item.output = error.partial ?? item.output;
+            if (R.room === room) setPanel(error.code === 'CANCELLED' ? 'none' : 'error', error);
         } finally {
             if (R.abort === controller) R.abort = null;
             if (item.input) history.add(item);
-            if (R.tab === 'hist' && !$('#settings').hidden) renderHistory();
+            if (!$('[data-pane="hist"]').hidden) renderHistory();
         }
     }
 
     let elapsedTimer;
-    function setPanel(state) {
+    function setPanel(state, error) {
         R.panel = state;
         // 생성을 시작한 시점의 끝 메시지를 기억한다.
         if (state === 'loading') R.anchor = lastMessage();
@@ -1383,19 +1405,18 @@ text 안의 문단은 빈 줄로 구분한다.`;
         P('#regen').title = state === 'loading' ? '중지' : R.lastRequest ? `다시 생성 · ${R.lastRequest}` : '다시 생성';
         P('#regen').setAttribute('aria-label', state === 'loading' ? '중지' : '다시 생성');
         if (state === 'loading') {
-            R.startedAt = Date.now();
-            const tick = () => { P('#status').innerHTML = `<span class="spin"></span><span>생성 중 · ${Math.floor((Date.now() - R.startedAt) / 1000)}초</span>`; };
+            const startedAt = Date.now();
+            const tick = () => { P('#status').innerHTML = `<span class="spin"></span><span>생성 중 · ${Math.floor((Date.now() - startedAt) / 1000)}초</span>`; };
             tick();
             elapsedTimer = setInterval(tick, 1000);
         }
-        if (state === 'error') renderError();
+        if (state === 'error') renderError(error);
         if (state === 'done') renderResults();
         mountPanel();
         if (state !== 'none') scrollLogToBottom();
     }
 
-    function renderError() {
-        const error = R.error;
+    function renderError(error) {
         const [title, ...rest] = String(error?.message || '알 수 없는 오류').split('\n');
         const auth = error?.code === 'NO_AUTH' || [401, 403, 429].includes(error?.status);
         P('#status').innerHTML = '<span style="color:var(--err)">생성 실패</span>';
@@ -1419,16 +1440,35 @@ text 안의 문단은 빈 줄로 구분한다.`;
     const track = P('#track');
     const currentCard = () => Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
     track.addEventListener('scroll', () => P('#tabs').querySelectorAll('.sg-tab').forEach((tab, i) => tab.setAttribute('aria-selected', i === currentCard())));
+    // 몇 장을 건너뛰든 같은 시간 안에 넘어간다. 브라우저 기본 부드러운 스크롤은 거리에 따라 느려진다.
+    const SLIDE_MS = 180;
+    let slideFrame = 0;
+    function slideTo(index) {
+        const to = track.clientWidth * Math.max(0, Math.min(R.results.length - 1, index)), from = track.scrollLeft;
+        cancelAnimationFrame(slideFrame);
+        if (from === to) return;
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) { track.scrollLeft = to; return; }
+        // 애니메이션 중에는 스냅이 위치를 끌어당기지 않게 잠시 끈다.
+        track.style.scrollSnapType = 'none';
+        const start = performance.now();
+        const step = now => {
+            const progress = Math.min(1, (now - start) / SLIDE_MS);
+            track.scrollLeft = from + (to - from) * (1 - (1 - progress) ** 3);
+            if (progress < 1) slideFrame = requestAnimationFrame(step);
+            else track.style.scrollSnapType = '';
+        };
+        slideFrame = requestAnimationFrame(step);
+    }
     P('#tabs').addEventListener('click', event => {
         const tab = event.target.closest('[data-go]');
-        if (tab) track.scrollTo({ left: track.clientWidth * tab.dataset.go, behavior: 'smooth' });
+        if (tab) slideTo(Number(tab.dataset.go));
     });
     track.addEventListener('click', event => {
         const card = event.target.closest('.card');
         if (card && !getSelection().toString()) putIntoInput(R.results[card.dataset.i].text);
     });
     track.addEventListener('keydown', event => {
-        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') track.scrollBy({ left: (event.key === 'ArrowRight' ? 1 : -1) * track.clientWidth, behavior: 'smooth' });
+        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') slideTo(currentCard() + (event.key === 'ArrowRight' ? 1 : -1));
         if (event.key === 'Enter') event.target.closest('.card')?.click();
     });
     P('#regen').addEventListener('click', () => { if (R.abort) R.abort.abort(); else void run(R.lastRequest); });
@@ -1457,11 +1497,10 @@ text 안의 문단은 빈 줄로 구분한다.`;
         selectTab(tab);
         renderAll();
         refreshContext();
-        if (gpt.linked && !gpt.models) void loadModels();
+        if (gpt.linked && !gpt.models) void refreshModels();
     }
     function closeSettings() { closeFloat(); closeConfirm(); $('#settings').hidden = true; saveSettings(); }
     function selectTab(tab) {
-        R.tab = tab;
         closeFloat(); closeConfirm();
         $$('.nav [data-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.tab === tab)));
         $$('[data-pane]').forEach(pane => { pane.hidden = pane.dataset.pane !== tab; });
@@ -1482,11 +1521,11 @@ text 안의 문단은 빈 줄로 구분한다.`;
     function changed() { saveSettings(300); renderGuide(); renderContext(); renderGauge(); renderPopover(); }
 
     // 지침
-    const sameRange = (a, b) => a[0] === b[0] && a[1] === b[1];
-    const rangeIsCustom = key => R.forceCustom[key] || !(key === 'para' ? PARA_OPTS : LINE_OPTS).some(opt => sameRange(opt, S.guide[key]));
+    const same = (a, b) => (Array.isArray(a) ? a[0] === b[0] && a[1] === b[1] : a === b);
+    const shown = value => (Array.isArray(value) ? value.join('–') : String(value));
+    const isCustom = key => R.forceCustom[key] || !CHOICES[key].opts.some(opt => same(opt, S.guide[key]));
     const isDefault = key => key === 'turns' ? S.context.turns === DEFAULTS.context.turns
-        : key === 'count' || key === 'sentences' ? S.guide[key] === DEFAULTS.guide[key]
-            : !rangeIsCustom(key) && sameRange(S.guide[key], DEFAULTS.guide[key]);
+        : !isCustom(key) && same(S.guide[key], DEFAULTS.guide[key]);
 
     function renderGuide() {
         const g = S.guide;
@@ -1498,14 +1537,11 @@ text 안의 문단은 빈 줄로 구분한다.`;
         $('#edMeta').textContent = `${g.custom.length.toLocaleString()}자 · 약 ${fmtK(tokens(g.custom))} 토큰`;
         if (ui.activeElement !== $('#edText') && $('#edText').value !== g.custom) $('#edText').value = g.custom;
 
-        for (const key of ['count', 'sentences']) {
-            $(`[data-seg="${key}"]`).innerHTML = [1, 2, 3, 4, 5].map(n => `<button type="button" aria-pressed="${g[key] === n}" data-v="${n}">${n}</button>`).join('');
-        }
-        for (const key of ['para', 'line']) {
-            const custom = rangeIsCustom(key);
-            $(`[data-seg="${key}"]`).innerHTML = (key === 'para' ? PARA_OPTS : LINE_OPTS)
-                .map(opt => `<button type="button" aria-pressed="${!custom && sameRange(opt, g[key])}" data-v="${opt.join('-')}">${opt.join('–')}</button>`).join('')
-                + `<button type="button" aria-pressed="${custom}" data-v="custom">${custom ? `직접 ${g[key].join('–')}${icon('down')}` : '직접'}</button>`;
+        for (const key of Object.keys(CHOICES)) {
+            const custom = isCustom(key);
+            $(`[data-seg="${key}"]`).innerHTML = CHOICES[key].opts
+                .map((opt, i) => `<button type="button" aria-pressed="${!custom && same(opt, g[key])}" data-v="${i}">${shown(opt)}</button>`).join('')
+                + `<button type="button" aria-pressed="${custom}" data-v="custom">${custom ? `직접 ${shown(g[key])}${icon('down')}` : '직접'}</button>`;
         }
         $$('[data-reset]').forEach(button => { button.hidden = isDefault(button.dataset.reset); });
         renderDirs();
@@ -1517,8 +1553,8 @@ text 안의 문단은 빈 줄로 구분한다.`;
     function renderDirs() {
         const g = S.guide;
         $('#dirs').innerHTML = Array.from({ length: g.count }, (_, i) => {
-            const d = g.dirs[i], open = R.float === `dir:${i}`;
-            const reset = `<button class="ib xs" type="button" data-dreset="${i}" title="기본값으로" aria-label="전개 ${i + 1} 기본값으로" ${d === DEFAULTS.guide.dirs[i] ? 'hidden' : ''}>${icon('reset')}</button>`;
+            const d = dirAt(i), open = R.float === `dir:${i}`;
+            const reset = `<button class="ib xs" type="button" data-dreset="${i}" title="기본값으로" aria-label="전개 ${i + 1} 기본값으로" ${d === defaultDir(i) ? 'hidden' : ''}>${icon('reset')}</button>`;
             const body = typeof d === 'string'
                 ? `<button class="pick ${open ? 'open' : ''}" type="button" data-open="${i}"><span class="nm">${esc(preset(d)[1])}</span><span class="ds">${esc(preset(d)[2])}</span>${icon('down')}</button>`
                 : `<div class="pick ${open ? 'open' : ''}"><input data-custom="${i}" value="${esc(d.text)}" placeholder="원하는 전개를 짧게" maxlength="80"><button class="ib xs" type="button" data-open="${i}" title="목록에서 고르기" aria-label="목록에서 고르기">${icon('down')}</button></div>`;
@@ -1537,7 +1573,6 @@ text 안의 문단은 빈 줄로 구분한다.`;
         const segButton = event.target.closest('[data-seg] button');
         if (segButton) {
             const key = segButton.parentElement.dataset.seg, value = segButton.dataset.v;
-            if (key === 'count' || key === 'sentences') { S.guide[key] = Number(value); closeFloat(); changed(); return; }
             if (value === 'custom') {
                 event.stopPropagation();
                 R.forceCustom[key] = true;
@@ -1546,15 +1581,15 @@ text 안의 문단은 빈 줄로 구분한다.`;
                 return;
             }
             R.forceCustom[key] = false;
-            S.guide[key] = value.split('-').map(Number);
+            S.guide[key] = structuredClone(CHOICES[key].opts[value]);
             closeFloat(); changed();
             return;
         }
         const reset = event.target.closest('[data-reset]');
         if (reset) {
             const key = reset.dataset.reset;
-            if (key === 'count' || key === 'sentences') S.guide[key] = DEFAULTS.guide[key];
-            else { S.guide[key] = [...DEFAULTS.guide[key]]; R.forceCustom[key] = false; }
+            S.guide[key] = structuredClone(DEFAULTS.guide[key]);
+            R.forceCustom[key] = false;
             closeFloat(); changed();
             return;
         }
@@ -1566,7 +1601,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
             return;
         }
         const dreset = event.target.closest('[data-dreset]');
-        if (dreset) { S.guide.dirs[dreset.dataset.dreset] = DEFAULTS.guide.dirs[dreset.dataset.dreset]; closeFloat(); changed(); }
+        if (dreset) { S.guide.dirs[dreset.dataset.dreset] = defaultDir(Number(dreset.dataset.dreset)); closeFloat(); changed(); }
     });
     $('#basic').addEventListener('input', event => {
         const input = event.target.closest('[data-custom]');
@@ -1597,16 +1632,18 @@ text 안의 문단은 빈 줄로 구분한다.`;
     ui.addEventListener('click', event => { if (R.float && !event.composedPath().includes($('#float'))) closeFloat(); });
     addEventListener('resize', () => { closeFloat(); if (!$('#pop').hidden) placePopover(); });
 
+    // 직접 입력: 범위 값은 최소·최대, 하나짜리 값은 한 칸.
     function openRange(key) {
         R.float = `range:${key}`;
-        const value = S.guide[key], [lo, hi] = RANGE_LIMIT[key];
+        const value = S.guide[key], [lo, hi] = CHOICES[key].limit;
         const stepper = (i, v, min, max) => `<div class="step"><button type="button" data-r="${i}:-1" ${v <= min ? 'disabled' : ''} aria-label="줄이기">${icon('minus')}</button><output>${v}개</output><button type="button" data-r="${i}:1" ${v >= max ? 'disabled' : ''} aria-label="늘리기">${icon('plus')}</button></div>`;
-        $('#float').innerHTML = `<div class="rng"><span>최소</span>${stepper(0, value[0], lo, value[1])}<span>최대</span>${stepper(1, value[1], value[0], hi)}</div>`;
+        $('#float').innerHTML = Array.isArray(value)
+            ? `<div class="rng"><span>최소</span>${stepper(0, value[0], lo, value[1])}<span>최대</span>${stepper(1, value[1], value[0], hi)}</div>`
+            : `<div class="rng"><span>${CHOICES[key].unit}</span>${stepper(-1, value, lo, hi)}</div>`;
         $$('#float [data-r]').forEach(button => button.addEventListener('click', () => {
             const [i, d] = button.dataset.r.split(':').map(Number);
-            const next = [...S.guide[key]];
-            next[i] += d;
-            S.guide[key] = next;
+            if (i < 0) S.guide[key] += d;
+            else { const next = [...S.guide[key]]; next[i] += d; S.guide[key] = next; }
             changed();
             openRange(key);
         }));
@@ -1616,7 +1653,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
     function openDir(i) {
         R.float = `dir:${i}`;
         renderDirs();
-        const current = S.guide.dirs[i];
+        const current = dirAt(i);
         $('#float').innerHTML = PRESETS.map(([id, name, desc]) => `<button class="opt" type="button" data-choose="${id}" aria-current="${current === id}"><span>${esc(name)}</span><span>${esc(desc)}</span></button>`).join('')
             + `<hr><button class="opt" type="button" data-choose="" aria-current="${typeof current !== 'string'}"><span>직접 쓰기</span><span></span></button>`;
         $$('#float [data-choose]').forEach(button => button.addEventListener('click', () => {
@@ -1629,46 +1666,122 @@ text 안의 문단은 빈 줄로 구분한다.`;
         placeFloat($(`[data-open="${i}"]`).closest('.pick'));
     }
 
-    // 맥락
-    function renderContext() {
-        const c = S.context, ctx = usableCtx();
-        $('#turns').textContent = `${c.turns}턴`;
-        $('[data-reset="turns"]').hidden = isDefault('turns');
-        $('#cProfile').checked = c.profile;
-        $('#cNote').checked = c.note;
-        $('#cRp').checked = c.rpHistory;
-        $('#srcProfile').classList.toggle('off', !c.profile);
-        $('#srcNote').classList.toggle('off', !c.note);
-        $('#srcRp').classList.toggle('off', !c.rpHistory);
-        if (ctx) {
-            const turns = ctx.turns.slice(-c.turns), rp = rpText(turns), rpCount = turns.flat().reduce((n, m) => n + m.notes.length, 0);
-            $('#mChat').textContent = `약 ${fmtK(tokens(chatText(turns)))} 토큰${turns.length < c.turns ? ` · 대화가 ${turns.length}턴뿐이에요` : ''}`;
-            $('#mProfile').textContent = ctx.profile.name ? `${ctx.profile.name} · ${ctx.profile.applied ? '적용된 프로필' : '대표 프로필'} · 약 ${fmtK(tokens(ctx.profile.text))} 토큰` : '프로필 없음';
-            $('#mNote').textContent = ctx.note ? `${ctx.note.length.toLocaleString()}자 · 약 ${fmtK(tokens(ctx.note))} 토큰` : '유저노트 없음';
-            $('#mRp').textContent = rpCount ? `최근 ${turns.length}턴에서 ${rpCount}개 · 약 ${fmtK(tokens(rp))} 토큰` : `최근 ${turns.length}턴에 RP 기록 없음`;
-            $('#pvProfile').textContent = ctx.profile.text || '없음';
-            $('#pvNote').textContent = ctx.note || '없음';
-            $('#pvRp').textContent = rp || '없음';
-        } else {
-            for (const id of ['#mChat', '#mProfile', '#mNote', '#mRp']) $(id).textContent = R.ctxLoading ? '불러오는 중' : '';
-            $('#pvProfile').textContent = $('#pvNote').textContent = $('#pvRp').textContent = '';
-        }
-        for (const body of $$('.src-body')) {
-            const open = body.classList.contains('open');
-            body.querySelector('.more').innerHTML = `${icon(open ? 'up' : 'down')}${open ? '접기' : '전체 보기'}`;
-        }
-        $('#ctxStatus').className = `note-line${R.ctxError ? ' err-text' : ''}`;
-        $('#ctxStatus').textContent = R.ctxError || (R.room ? '' : '채팅방에서 열면 내용을 볼 수 있어요.');
+    // 맥락: 항목은 눌러서 펼쳐 본다. 펼침 상태는 저장하지 않는다.
+    const openCards = new Set();
+    function ctxCard(id, color, title, meta, control, body, off = false) {
+        const open = openCards.has(id);
+        return `<div class="src${off ? ' off' : ''}">
+            <div class="src-head" data-card="${id}" role="button" tabindex="0" aria-expanded="${open}">
+                ${icon(open ? 'up' : 'down', 'i sm chev')}<span class="sw" style="background:var(--c-${color})"></span>
+                <div class="tx"><span class="tt">${title}</span><small class="num">${esc(meta)}</small></div>
+                ${control}
+            </div>
+            ${open ? `<div class="src-body">${body}</div>` : ''}
+        </div>`;
     }
-    $$('[data-turns]').forEach(button => button.addEventListener('click', () => {
-        S.context.turns = Math.min(MAX_TURNS, Math.max(1, S.context.turns + Number(button.dataset.turns)));
+    const viewOf = text => `<pre class="view">${esc(text)}</pre>`;
+
+    function rpChips(groups) {
+        const rp = S.context.rp;
+        if (rp.full) return '<span class="chip">전문</span>';
+        const on = rp.sections.filter(key => groups.has(key));
+        if (!on.length) return '<span class="chip none">사용 안 함</span>';
+        const name = key => key.split(' › ').at(-1);
+        return on.slice(0, 2).map(key => `<span class="chip" title="${esc(key)}">${esc(name(key))}</span>`).join('')
+            + (on.length > 2 ? `<span class="chip more">+${on.length - 2}</span>` : '');
+    }
+
+    function rpBody(turns, groups) {
+        const rp = S.context.rp, on = new Set(rp.sections);
+        if (!groups.size) return `<div class="empty-line">최근 ${turns.length}턴에 RP 기록이 없어요.</div>`;
+        const row = (id, label, meta, checked, text, attr) => {
+            const open = openCards.has(`rp:${id}`);
+            return `<div class="rp-row${checked ? '' : ' off'}${id === '' ? ' full' : ''}">
+                <input type="checkbox" class="tg" ${attr} aria-label="${esc(label)} 포함" ${checked ? 'checked' : ''} ${id !== '' && rp.full ? 'disabled' : ''}>
+                <button class="rp-name" type="button" data-rpview="${esc(id)}" aria-expanded="${open}"><span>${esc(label)}</span><small class="num">${esc(meta)}</small>${icon(open ? 'up' : 'down')}</button>
+            </div>${open ? `<div class="rp-view">${viewOf(text)}</div>` : ''}`;
+        };
+        const sections = [...groups].map(([key, texts]) => {
+            const text = texts.join('\n\n');
+            return row(key, key, `${texts.length}개 · 약 ${fmtK(tokens(text))} 토큰`, on.has(key), text, `data-rpkey="${esc(key)}"`);
+        }).join('');
+        const full = rpNotesOf(turns).join('\n\n');
+        return sections + row('', 'RP 기록 전문', `약 ${fmtK(tokens(full))} 토큰`, rp.full, full, 'data-rpfull');
+    }
+
+    function renderContext() {
+        const c = S.context, ctx = stats.ctx;
+        const wait = stats.loading ? '불러오는 중' : '';
+        const turns = ctx ? ctx.turns.slice(-c.turns) : [];
+        const groups = ctx ? rpGroups(turns) : new Map();
+        const stepper = `<div class="step"><button type="button" data-turns="-1" aria-label="줄이기">${icon('minus')}</button><output>${c.turns}턴</output><button type="button" data-turns="1" aria-label="늘리기">${icon('plus')}</button></div>`;
+        const toggle = (key, label) => `<input type="checkbox" class="tg" data-ctl="${key}" aria-label="${label} 포함" ${c[key] ? 'checked' : ''}>`;
+        const reset = `<button class="ib xs" type="button" data-reset="turns" title="기본값으로" aria-label="최근 대화 기본값으로" ${isDefault('turns') ? 'hidden' : ''}>${icon('reset')}</button>`;
+        const chat = ctxCard('chat', 'chat', `최근 대화${reset}`,
+            ctx ? `약 ${fmtK(tokens(chatText(turns)))} 토큰${turns.length < c.turns ? ` · 대화가 ${turns.length}턴뿐이에요` : ''}` : wait,
+            stepper, viewOf(ctx ? chatText(turns) || '대화 없음' : ''));
+        const profile = ctxCard('profile', 'profile', '대화프로필',
+            ctx ? (ctx.profile.name ? `${ctx.profile.name} · ${ctx.profile.applied ? '적용된 프로필' : '대표 프로필'} · 약 ${fmtK(tokens(ctx.profile.text))} 토큰` : '프로필 없음') : wait,
+            toggle('profile', '대화프로필'), viewOf(ctx?.profile.text || '없음'), !c.profile);
+        const note = ctxCard('note', 'note', '유저노트',
+            ctx ? (ctx.note ? `${ctx.note.length.toLocaleString()}자 · 약 ${fmtK(tokens(ctx.note))} 토큰` : '유저노트 없음') : wait,
+            toggle('note', '유저노트'), viewOf(ctx?.note || '없음'), !c.note);
+        const rpSel = ctx ? rpSelected(turns) : '';
+        const rp = ctxCard('rp', 'rp', 'RP 기록',
+            ctx ? (groups.size ? `${groups.size}개 항목 · 포함 약 ${fmtK(tokens(rpSel))} 토큰` : `최근 ${turns.length}턴에 RP 기록 없음`) : wait,
+            `<div class="chips">${ctx ? rpChips(groups) : ''}</div><button class="ib" type="button" data-rpgear title="나누는 기준" aria-label="RP 기록 나누는 기준">${icon('gear')}</button>`,
+            ctx ? rpBody(turns, groups) : '', !rpActive());
+        $('#ctxCards').innerHTML = chat + profile + note + rp;
+        $('#ctxStatus').className = `note-line${stats.error ? ' err-text' : ''}`;
+        $('#ctxStatus').textContent = stats.error || (R.room ? '' : '채팅방에서 열면 내용을 볼 수 있어요.');
+    }
+
+    function openDepth(anchor) {
+        R.float = 'depth';
+        const depth = S.context.rp.depth;
+        $('#float').innerHTML = `<div class="rng"><span>나누는 기준</span><div class="seg fit">${[2, 3, 4].map(n => `<button type="button" data-depth="${n}" aria-pressed="${depth === n}">${'#'.repeat(n)}까지</button>`).join('')}</div></div>`;
+        $$('#float [data-depth]').forEach(button => button.addEventListener('click', () => {
+            S.context.rp.depth = Number(button.dataset.depth);
+            changed();
+            openDepth($('[data-rpgear]'));
+        }));
+        placeFloat(anchor, 300);
+    }
+
+    const ctxCards = $('#ctxCards');
+    ctxCards.addEventListener('click', event => {
+        const target = event.target;
+        const turns = target.closest('[data-turns]');
+        if (turns) { S.context.turns = Math.min(MAX_TURNS, Math.max(1, S.context.turns + Number(turns.dataset.turns))); changed(); return; }
+        if (target.closest('[data-reset="turns"]')) { S.context.turns = DEFAULTS.context.turns; changed(); return; }
+        const gear = target.closest('[data-rpgear]');
+        if (gear) { event.stopPropagation(); if (R.float === 'depth') closeFloat(); else openDepth(gear); return; }
+        const view = target.closest('[data-rpview]');
+        if (view) {
+            const id = `rp:${view.dataset.rpview}`;
+            if (!openCards.delete(id)) openCards.add(id);
+            renderContext();
+            return;
+        }
+        // 머리 안의 조작 요소를 누른 경우에는 펼치지 않는다.
+        if (target.closest('input, button, .step')) return;
+        const head = target.closest('[data-card]');
+        if (head) { const id = head.dataset.card; if (!openCards.delete(id)) openCards.add(id); renderContext(); }
+    });
+    ctxCards.addEventListener('keydown', event => {
+        const head = event.target.closest?.('[data-card]');
+        if (head && event.target === head && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); head.click(); }
+    });
+    ctxCards.addEventListener('change', event => {
+        const input = event.target;
+        if (input.dataset.ctl) S.context[input.dataset.ctl] = input.checked;
+        else if (input.hasAttribute('data-rpfull')) S.context.rp.full = input.checked;
+        else if (input.dataset.rpkey !== undefined) {
+            const key = input.dataset.rpkey, list = S.context.rp.sections.filter(item => item !== key);
+            S.context.rp.sections = input.checked ? [...list, key] : list;
+        } else return;
         changed();
-    }));
-    $('[data-reset="turns"]').addEventListener('click', () => { S.context.turns = DEFAULTS.context.turns; changed(); });
-    $('#cProfile').addEventListener('change', event => { S.context.profile = event.target.checked; changed(); });
-    $('#cNote').addEventListener('change', event => { S.context.note = event.target.checked; changed(); });
-    $('#cRp').addEventListener('change', event => { S.context.rpHistory = event.target.checked; changed(); });
-    $$('.src-body .more').forEach(button => button.addEventListener('click', () => { button.parentElement.classList.toggle('open'); renderContext(); }));
+    });
 
     // 기록
     function renderHistory() {
@@ -1738,8 +1851,6 @@ text 안의 문단은 빈 줄로 구분한다.`;
         $('#navConn').innerHTML = ready ? `${esc(modelName(model))} · ${esc(EFFORT_LABELS[effort] || effort)}<small>ChatGPT 연결됨</small>` : '연결 필요<small>ChatGPT</small>';
     }
     function setConnStatus(message = '', error = false) {
-        R.login.message = message;
-        R.login.error = error;
         $('#connStatus').className = `note-line${error ? ' err-text' : ''}`;
         $('#connStatus').textContent = message;
     }
@@ -1750,45 +1861,45 @@ text 안의 문단은 빈 줄로 구분한다.`;
         const model = models.find(item => item.id === state.model);
         $('#modelSeg').innerHTML = models.map(item => `<button type="button" aria-pressed="${item.id === state.model}" data-model="${esc(item.id)}" title="${esc(item.name)}">${esc(item.name)}</button>`).join('');
         $('#effortSeg').innerHTML = (model?.levels || []).map(lv => `<button type="button" aria-pressed="${lv === state.effort}" data-effort="${esc(lv)}">${esc(EFFORT_LABELS[lv] || lv)}</button>`).join('');
-        for (const button of $$('#acctOn button, #acctOff button, #callback')) button.disabled = R.login.busy;
-        setConnStatus(R.login.message, R.login.error);
+        for (const button of $$('#acctOn button, #acctOff button, #callback')) button.disabled = R.connBusy;
         renderConnLabel();
     }
-    async function busy(task, message, done = '') {
-        R.login.busy = true;
+    // 연결 작업: 진행 중에는 연결 화면의 버튼을 막고, 결과를 상태 줄에 보여 준다.
+    async function connTask(task, message, done = '') {
+        R.connBusy = true;
         setConnStatus(message);
         renderConn();
-        try { await task(); setConnStatus(done); } catch (error) { setConnStatus(error.message, true); } finally { R.login.busy = false; renderConn(); renderPopover(); }
+        try { await task(); setConnStatus(done); } catch (error) { setConnStatus(error.message, true); } finally { R.connBusy = false; renderConn(); renderPopover(); }
     }
-    const loadModels = () => busy(() => gpt.loadModels(), '모델 목록을 불러오는 중');
+    const refreshModels = () => connTask(() => gpt.loadModels(), '모델 목록을 불러오는 중');
     $('#login').addEventListener('click', () => {
         const popup = window.open('about:blank', '_blank');
         if (!popup) { setConnStatus('브라우저가 새 창을 막았어요. 이 사이트의 팝업을 허용한 뒤 다시 누르세요.', true); return; }
         popup.opener = null;
-        void busy(async () => {
+        void connTask(async () => {
             try { popup.location.replace(await gpt.begin()); } catch (error) { popup.close(); throw error; }
         }, '로그인 창을 여는 중', '새 창에서 로그인·승인한 뒤, 연결 실패 화면의 주소창 전체 주소를 2번에 붙여 넣으세요.');
     });
     $('#link').addEventListener('click', () => {
         const value = $('#callback').value.trim();
         if (!value) { setConnStatus('승인 후 주소창의 전체 주소를 붙여 넣으세요.', true); return; }
-        void busy(async () => {
+        void connTask(async () => {
             await gpt.complete(value);
             $('#callback').value = '';
             await gpt.loadModels();
         }, '연결하는 중');
     });
-    $('#logout').addEventListener('click', () => void busy(async () => {
+    $('#logout').addEventListener('click', () => void connTask(async () => {
         const failure = await gpt.signOut();
         if (failure) throw new SuggestError(`이 기기에서는 로그아웃했지만 서버의 연결 해제는 확인하지 못했어요.\n${failure}`);
     }, '로그아웃하는 중'));
     $('#modelSeg').addEventListener('click', event => {
         const button = event.target.closest('[data-model]');
-        if (button) void busy(() => gpt.choose(button.dataset.model, gpt.read().effort), '');
+        if (button) void connTask(() => gpt.choose(button.dataset.model, gpt.read().effort), '');
     });
     $('#effortSeg').addEventListener('click', event => {
         const button = event.target.closest('[data-effort]');
-        if (button) void busy(() => gpt.choose(gpt.read().model, button.dataset.effort), '');
+        if (button) void connTask(() => gpt.choose(gpt.read().model, button.dataset.effort), '');
     });
 
     // ───────────────────────── 크랙 화면 연결 ─────────────────────────
@@ -1831,13 +1942,12 @@ text 안의 문단은 빈 줄로 구분한다.`;
         if (next === R.room) return;
         R.abort?.abort();
         R.room = next;
-        R.results = [];
         R.lastRequest = '';
-        R.ctx = null; R.ctxRoom = ''; R.ctxLoading = null; R.ctxError = '';
+        Object.assign(stats, { room: '', at: 0, ctx: null, error: '', loading: false });
         closePopover();
         setPanel('none');
         placeTrigger();
-        if (!$('#settings').hidden) { renderContext(); renderGauge(); }
+        renderStats();
     }
 
     // ───────────────────────── 시작 ─────────────────────────
