@@ -914,7 +914,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
         .m-only { display: none !important; }
         .m-ico { position: relative; }
         .m-ico .dot { position: absolute; right: -4px; top: -2px; width: 7px; height: 7px; box-shadow: 0 0 0 2px var(--surface); }
-        .main { grid-area: main; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+        .main { grid-area: main; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
         .pane { display: flex; flex-direction: column; min-height: 0; }
         .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 20px 16px; }
         .bar-top { flex: none; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 20px; border-bottom: 1px solid var(--line-soft); }
@@ -998,13 +998,12 @@ text 안의 문단은 빈 줄로 구분한다.`;
         .rp-row:first-child { border-top: 0; }
         .rp-row.full { border-top: 1px solid var(--line); }
         .rp-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 42px; text-align: left; }
-        .rp-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .rp-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .rp-name small { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
         .rp-name .i { color: var(--dim); }
         .rp-row.off .rp-name > span { color: var(--muted); }
         .rp-view { border-top: 1px dashed var(--line-soft); }
         .tg:disabled { opacity: .4; cursor: default; }
-        .empty-line { padding: 12px 14px; font-size: 12.5px; color: var(--muted); }
         .note-line { min-height: 20px; font-size: 12px; color: var(--muted); }
         .note-line.err-text { color: var(--err); white-space: pre-wrap; }
 
@@ -1684,16 +1683,16 @@ text 안의 문단은 빈 줄로 구분한다.`;
     function rpChips(groups) {
         const rp = S.context.rp;
         if (rp.full) return '<span class="chip">전문</span>';
-        const on = rp.sections.filter(key => groups.has(key));
+        const on = rp.sections;
         if (!on.length) return '<span class="chip none">사용 안 함</span>';
         const name = key => key.split(' › ').at(-1);
         return on.slice(0, 2).map(key => `<span class="chip" title="${esc(key)}">${esc(name(key))}</span>`).join('')
             + (on.length > 2 ? `<span class="chip more">+${on.length - 2}</span>` : '');
     }
 
+    // 최근 턴에서 찾은 항목, 켜 두었지만 이번에는 없는 항목, 전문 순서로 보여 준다.
     function rpBody(turns, groups) {
         const rp = S.context.rp, on = new Set(rp.sections);
-        if (!groups.size) return `<div class="empty-line">최근 ${turns.length}턴에 RP 기록이 없어요.</div>`;
         const row = (id, label, meta, checked, text, attr) => {
             const open = openCards.has(`rp:${id}`);
             return `<div class="rp-row${checked ? '' : ' off'}${id === '' ? ' full' : ''}">
@@ -1701,12 +1700,14 @@ text 안의 문단은 빈 줄로 구분한다.`;
                 <button class="rp-name" type="button" data-rpview="${esc(id)}" aria-expanded="${open}"><span>${esc(label)}</span><small class="num">${esc(meta)}</small>${icon(open ? 'up' : 'down')}</button>
             </div>${open ? `<div class="rp-view">${viewOf(text)}</div>` : ''}`;
         };
-        const sections = [...groups].map(([key, texts]) => {
+        const found = [...groups].map(([key, texts]) => {
             const text = texts.join('\n\n');
             return row(key, key, `${texts.length}개 · 약 ${fmtK(tokens(text))} 토큰`, on.has(key), text, `data-rpkey="${esc(key)}"`);
         }).join('');
+        const missing = rp.sections.filter(key => !groups.has(key))
+            .map(key => row(key, key, '약 0 토큰', true, `최근 ${turns.length}턴의 RP 기록에 이 항목이 없어요.`, `data-rpkey="${esc(key)}"`)).join('');
         const full = rpNotesOf(turns).join('\n\n');
-        return sections + row('', 'RP 기록 전문', `약 ${fmtK(tokens(full))} 토큰`, rp.full, full, 'data-rpfull');
+        return found + missing + row('', 'RP 기록 전문', `약 ${fmtK(tokens(full))} 토큰`, rp.full, full || `최근 ${turns.length}턴에 RP 기록이 없어요.`, 'data-rpfull');
     }
 
     function renderContext() {
