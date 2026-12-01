@@ -156,7 +156,14 @@
                 }
             }
         },
-        add(item) { this.write([item, ...this.read()]); },
+        // 생성 한 번의 결과를 기록 항목으로 만들어 맨 앞에 넣는다. 실패하면 그때까지 받은 글을 남긴다.
+        record({ at, roomId, roomName, request, model, effort, count, input, result, error }) {
+            const item = { id: crypto.randomUUID(), at, roomId, roomName, request, model, effort, count, input,
+                output: result?.text ?? error?.partial ?? '' };
+            if (result?.usage) item.usage = result.usage;
+            if (error) item.error = error.message;
+            this.write([item, ...this.read()]);
+        },
     };
 
     // ───────────────────────── 크랙 API ─────────────────────────
@@ -332,7 +339,7 @@
         }
         return groups;
     }
-    const rpActive = () => S.context.rp.full || S.context.rp.sections.length > 0;
+    const rpActive = c => c.rp.full || c.rp.sections.length > 0;
     // 요청에 넣을 RP 기록: 전문이면 전부, 아니면 고른 항목만 기록 순서대로.
     function rpSelected(turns) {
         const rp = S.context.rp, notes = rpNotesOf(turns);
@@ -342,15 +349,24 @@
             .filter(Boolean).join('\n\n');
     }
 
-    // 자료는 태그로 감싸 지침과 섞이지 않게 한다.
-    function contextText(ctx) {
-        const c = S.context, turns = ctx.turns.slice(-c.turns), blocks = [], rp = rpSelected(turns);
-        if (c.profile) blocks.push(['USER캐릭터', ctx.profile.text || '없음']);
-        if (c.note) blocks.push(['유저노트', ctx.note || '없음']);
-        if (rp) blocks.push(['RP기록', rp]);
-        blocks.push(['최근대화', chatText(turns) || '없음']);
-        return `# 자료\n\n${blocks.map(([tag, body]) => `<${tag}>\n${body}\n</${tag}>`).join('\n\n')}`;
+    // 프롬프트에 넣는 자료. 이 순서대로 들어가고, 입력량 계산과 요약 표시도 이 목록을 따른다.
+    // 태그는 지침이 자료를 가리키는 이름이다.
+    const TAG = { profile: 'USER캐릭터', note: '유저노트', rp: 'RP기록', chat: '최근대화' };
+    const SOURCES = [
+        { key: 'profile', tag: TAG.profile, label: '대화프로필', on: c => c.profile, read: ctx => ctx.profile.text || '없음' },
+        { key: 'note', tag: TAG.note, label: '유저노트', on: c => c.note, read: ctx => ctx.note || '없음' },
+        { key: 'rp', tag: TAG.rp, label: 'RP 기록', on: rpActive, read: (ctx, turns) => rpSelected(turns) },
+        { key: 'chat', tag: TAG.chat, label: '최근 대화', brief: c => `최근 ${c.turns}턴`, on: () => true, read: (ctx, turns) => chatText(turns) || '없음' },
+    ];
+    // 켜 둔 자료 중 내용이 있는 것만 { key, tag, label, text }로 돌려준다.
+    function contextBlocks(ctx) {
+        const c = S.context, turns = ctx.turns.slice(-c.turns);
+        return SOURCES.filter(s => s.on(c))
+            .map(s => ({ key: s.key, tag: s.tag, label: s.label, text: s.read(ctx, turns) }))
+            .filter(block => block.text);
     }
+    // 자료는 태그로 감싸 지침과 섞이지 않게 한다.
+    const contextText = blocks => `# 자료\n\n${blocks.map(b => `<${b.tag}>\n${b.text}\n</${b.tag}>`).join('\n\n')}`;
     const requestText = request => request
         ? `# 요청\nUSER가 원하는 전개: ${request}\n모든 후보에 이 요청을 반영하되, 후보별 전개는 유지한다.`
         : '';
@@ -362,7 +378,7 @@
         const g = S.guide;
         const dirs = Array.from({ length: g.count }, (_, i) => `${i + 1}. ${dirText(dirAt(i))}`).join('\n');
         return `# 역할
-성인 대상 인터랙티브 소설의 USER 대필 작가로서 <최근대화>의 마지막 메시지 직후 USER가 보낼 법한 다음 메시지 ${g.count}개를 작성한다.
+성인 대상 인터랙티브 소설의 USER 대필 작가로서 <${TAG.chat}>의 마지막 메시지 직후 USER가 보낼 법한 다음 메시지 ${g.count}개를 작성한다.
 
 # 캐릭터
 - 로그의 USER 메시지가 사고·행동·문체의 견본
@@ -388,22 +404,30 @@ ${dirs}
 {{context}}`;
     }
     const guideText = () => S.guide.mode === 'custom' ? S.guide.custom : basicGuide();
+    const guideBrief = () => S.guide.mode === 'custom' ? '내 지침' : `${S.guide.count}개`;
+    // 기본 지침이 정한 분량으로 출력 토큰을 어림한다. 내 지침은 분량을 알 수 없어 null.
+    function expectedOutput() {
+        const g = S.guide;
+        if (g.mode === 'custom') return null;
+        return g.count * ((g.para[0] + g.para[1]) / 2 * g.sentences * 45 + (g.line[0] + g.line[1]) / 2 * 35) / CHARS_PER_TOKEN + 40;
+    }
 
-    // 사용자가 바꿀 수 없는 출력 형식. 응답을 카드로 나누는 데 필요하다.
-    const OUTPUT_RULE = `# 출력 형식
-다른 말 없이 JSON 배열만, 들여쓰기·줄바꿈 없이 한 줄로 출력한다.
-[{"direction": "후보의 핵심 행동을 담은 짧은 제목", "text": "후보 본문"}]
-direction은 전개 이름 없이 제목만 쓴다. 예: 비밀을 털어놓기
-text 안의 문단은 빈 줄로 구분한다.`;
-
-    function buildPrompt(ctx, request) {
+    function buildPrompt(blocks, request) {
         let text = guideText();
-        const context = contextText(ctx), req = requestText(request);
+        const context = contextText(blocks), req = requestText(request);
         // 지침에 자리가 없으면 맨 뒤에 붙여 자료와 요청이 빠지지 않게 한다.
         text = text.includes('{{request}}') ? text.replaceAll('{{request}}', req) : `${text}\n\n${req}`;
         text = text.includes('{{context}}') ? text.replaceAll('{{context}}', context) : `${text}\n\n${context}`;
         return `${text}\n\n${OUTPUT_RULE}`.replace(/\n{3,}/g, '\n\n').trim();
     }
+
+    // ───────────────────────── 응답 형식 ─────────────────────────
+    // 사용자가 바꿀 수 없는 출력 형식과, 그 형식의 응답을 카드로 나누는 해석기. 하나를 바꾸면 나머지도 맞춰야 한다.
+    const OUTPUT_RULE = `# 출력 형식
+다른 말 없이 JSON 배열만, 들여쓰기·줄바꿈 없이 한 줄로 출력한다.
+[{"direction": "후보의 핵심 행동을 담은 짧은 제목", "text": "후보 본문"}]
+direction은 전개 이름 없이 제목만 쓴다. 예: 비밀을 털어놓기
+text 안의 문단은 빈 줄로 구분한다.`;
 
     function parseSuggestions(raw) {
         const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -819,17 +843,14 @@ text 안의 문단은 빈 줄로 구분한다.`;
     // ───────────────────────── 입력량 추정 ─────────────────────────
     const tokens = text => text.length / CHARS_PER_TOKEN;
     const fmtK = n => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n));
+    // 실제로 보낼 프롬프트로 계산한다. 자료 블록을 뺀 나머지(지침·출력 형식·태그)는 '지침'으로 센다.
     function estimate(ctx) {
         if (!ctx) return null;
-        const c = S.context, g = S.guide;
-        const turns = ctx.turns.slice(-c.turns);
-        const chat = tokens(chatText(turns) || '없음');
-        const profile = c.profile ? tokens(ctx.profile.text || '없음') : 0;
-        const note = c.note ? tokens(ctx.note || '없음') : 0;
-        const rp = tokens(rpSelected(turns));
-        const guide = tokens(guideText() + OUTPUT_RULE);
-        const out = g.count * ((g.para[0] + g.para[1]) / 2 * g.sentences * 45 +(g.line[0] + g.line[1]) / 2 * 35) / CHARS_PER_TOKEN + 40;
-        return { chat, profile, note, rp, guide, input: chat + profile + note + rp + guide, out };
+        const blocks = contextBlocks(ctx);
+        const input = tokens(buildPrompt(blocks, ''));
+        const parts = blocks.map(b => ({ key: b.key, label: b.label, n: tokens(b.text) }));
+        parts.push({ key: 'guide', label: '지침', n: input - parts.reduce((sum, p) => sum + p.n, 0) });
+        return { parts, input, out: expectedOutput() };
     }
     const level = n => n < LEVEL.ok ? ['ok', '적정', '여유 있어요']
         : n < LEVEL.warn ? ['warn', '많음', '응답이 느려지고 사용량이 빨리 줄어요']
@@ -1176,7 +1197,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
                         <div class="ed" id="custom" hidden>
                             <textarea id="edText" spellcheck="false" placeholder="지침을 작성하세요"></textarea>
                             <div class="ed-foot">
-                                <code title="자료(USER캐릭터·유저노트·RP기록·최근대화)가 들어가는 자리">{{context}}</code><code title="원하는 전개를 입력했을 때만 '# 요청' 단락이 들어가는 자리">{{request}}</code>
+                                <code title="자료(${SOURCES.map(s => s.tag).join('·')})가 들어가는 자리">{{context}}</code><code title="원하는 전개를 입력했을 때만 '# 요청' 단락이 들어가는 자리">{{request}}</code>
                                 <span class="lock" title="${esc(`출력 형식은 고정돼요:\n${OUTPUT_RULE}`)}">${icon('lock')}출력 형식</span>
                                 <span class="ed-meta num" id="edMeta"></span>
                             </div>
@@ -1338,12 +1359,11 @@ text 안의 문단은 빈 줄로 구분한다.`;
             return;
         }
         const [cls, label, hint] = level(e.input), pct = v => Math.min(100, v / LEVEL.max * 100);
-        const parts = [['chat', '최근 대화'], ['profile', '대화프로필'], ['note', '유저노트'], ['rp', 'RP 기록'], ['guide', '지침']];
         $('#gIn').textContent = `약 ${fmtK(e.input)}`;
-        $('#bar').innerHTML = parts.map(([key, name]) => `<span title="${name} 약 ${fmtK(e[key])} 토큰" style="width:${pct(e[key])}%;background:var(--c-${key})"></span>`).join('')
+        $('#bar').innerHTML = e.parts.map(p => `<span title="${p.label} 약 ${fmtK(p.n)} 토큰" style="width:${pct(p.n)}%;background:var(--c-${p.key})"></span>`).join('')
             + `<i class="tick" style="left:${pct(LEVEL.ok)}%"></i><i class="tick" style="left:${pct(LEVEL.warn)}%"></i>`;
         $('#gLv').className = `lv ${cls}`; $('#gLv').textContent = label; $('#gLv').title = hint;
-        $('#gOut').textContent = `출력 약 ${fmtK(e.out)}`;
+        $('#gOut').textContent = e.out === null ? '' : `출력 약 ${fmtK(e.out)}`;
     }
 
     // ───────────────────────── 팝오버 ─────────────────────────
@@ -1361,8 +1381,8 @@ text 안의 문단은 빈 줄로 구분한다.`;
         const linked = gpt.ready;
         $('#popReady').hidden = !linked;
         $('#popNeed').hidden = linked;
-        const c = S.context, g = S.guide;
-        $('#sum').textContent = [`최근 ${c.turns}턴`, c.profile && '대화프로필', c.note && '유저노트', rpActive() && 'RP 기록', g.mode === 'custom' ? '내 지침' : `${g.count}개`].filter(Boolean).join(' · ');
+        const c = S.context;
+        $('#sum').textContent = [...SOURCES.filter(s => s.on(c)).map(s => s.brief?.(c) ?? s.label), guideBrief()].join(' · ');
         const e = estimate(stats.ctx);
         const lv = $('#popLv');
         if (e) {
@@ -1404,56 +1424,63 @@ text 안의 문단은 빈 줄로 구분한다.`;
     $('#openSet').addEventListener('click', () => { closePopover(); openSettings('guide'); });
 
     // ───────────────────────── 생성 ─────────────────────────
+    // 자료 읽기 → 프롬프트 조립 → 생성 → 패널 표시·기록 순서로 잇는다.
     async function run(request) {
         if (R.abort || !R.room) return;
-        const room = R.room;
+        const room = R.room, at = Date.now();
         const controller = new AbortController();
+        const { model, effort } = gpt.read();
+        const count = S.guide.mode === 'basic' ? S.guide.count : null;
         R.abort = controller;
         R.lastRequest = request;
         setPanel('loading');
-        const { model, effort } = gpt.read();
-        const item = { id: crypto.randomUUID(), at: Date.now(), roomId: room, roomName: '', request,
-            model, effort, count: S.guide.mode === 'basic' ? S.guide.count : null, input: '', output: '' };
+        let roomName = '', input = '', result = null, error = null;
         try {
             if (!gpt.ready) throw new SuggestError('ChatGPT 연결이 필요해요.', { code: 'NO_AUTH' });
             if (S.guide.mode === 'custom' && !S.guide.custom.trim()) throw new SuggestError('내 지침이 비어 있어요. 지침을 작성하거나 기본 지침을 선택하세요.', { code: 'NO_GUIDE' });
             const ctx = await loadContext(room, S.context.turns);
             if (controller.signal.aborted) throw new SuggestError('요청을 중지했어요.', { code: 'CANCELLED' });
-            item.roomName = ctx.name;
-            item.input = buildPrompt(ctx, request);
-            // 받은 글은 화면 갱신 주기에 맞춰 한 번씩만 그린다. 생성이 끝난 뒤 남은 갱신은 R.abort 검사로 버려진다.
-            let frame = 0;
-            const result = await gpt.generate(item.input, controller.signal, text => {
-                cancelAnimationFrame(frame);
-                frame = requestAnimationFrame(() => {
-                    if (R.abort !== controller || R.room !== room) return;
-                    R.results = streamSuggestions(text);
-                    P('#tabs').hidden = P('#track').hidden = !R.results.length;
-                    P('#skel').hidden = !!R.results.length;
-                    renderResults();
-                });
-            });
-            item.output = result.text;
-            if (result.usage) item.usage = result.usage;
+            roomName = ctx.name;
+            input = buildPrompt(contextBlocks(ctx), request);
+            result = await gpt.generate(input, controller.signal, streamText);
             const list = parseSuggestions(result.text);
-            if (R.room === room) { R.results = list; setPanel('done'); }
-        } catch (error) {
-            item.error = error.message;
-            item.output = error.partial ?? item.output;
+            if (R.room === room) setPanel('done', list);
+        } catch (failure) {
+            error = failure;
             if (R.room === room) setPanel(error.code === 'CANCELLED' ? 'none' : 'error', error);
         } finally {
-            if (R.abort === controller) R.abort = null;
-            if (item.input) history.add(item);
+            R.abort = null;
+            if (input) history.record({ at, roomId: room, roomName, request, model, effort, count, input, result, error });
             if (!$('[data-pane="hist"]').hidden) renderHistory();
         }
     }
+    // 생성 중이면 멈추고 패널을 닫는다.
+    function dismiss() {
+        R.abort?.abort();
+        setPanel('none');
+    }
 
+    // 받는 중인 글은 화면 갱신 주기마다 한 번만 그린다. 남은 갱신은 패널 상태가 바뀔 때 취소된다.
+    let streamFrame = 0;
+    function streamText(text) {
+        cancelAnimationFrame(streamFrame);
+        streamFrame = requestAnimationFrame(() => {
+            R.results = streamSuggestions(text);
+            P('#tabs').hidden = P('#track').hidden = !R.results.length;
+            P('#skel').hidden = !!R.results.length;
+            renderResults();
+        });
+    }
+
+    // data: 'done'이면 후보 목록, 'error'면 오류
     let elapsedTimer;
-    function setPanel(state, error) {
+    function setPanel(state, data) {
         R.panel = state;
+        cancelAnimationFrame(streamFrame);
         // 생성을 시작한 시점의 끝 메시지를 기억한다.
         if (state === 'loading') R.anchor = lastMessage();
         if (state === 'none') R.anchor = null;
+        if (state === 'done') R.results = data;
         clearInterval(elapsedTimer);
         P('#tabs').hidden = P('#track').hidden = state !== 'done';
         P('#status').hidden = state !== 'loading' && state !== 'error';
@@ -1471,7 +1498,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
             tick();
             elapsedTimer = setInterval(tick, 1000);
         }
-        if (state === 'error') renderError(error);
+        if (state === 'error') renderError(data);
         if (state === 'done') renderResults();
         mountPanel();
         if (state !== 'none') scrollLogToBottom();
@@ -1559,7 +1586,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
         if (event.key === 'Enter') event.target.closest('.card')?.click();
     });
     P('#regen').addEventListener('click', () => { if (R.abort) R.abort.abort(); else void run(R.lastRequest); });
-    P('#close').addEventListener('click', () => setPanel('none'));
+    P('#close').addEventListener('click', dismiss);
 
     // 패널은 메시지 목록 바로 다음, 입력창 자리 확보용 여백 앞에 둔다.
     function mountPanel() {
@@ -1819,7 +1846,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
         const rp = ctxCard('rp', 'rp', 'RP 기록',
             ctx ? (groups.size ? `${groups.size}개 항목 · 포함 약 ${fmtK(tokens(rpSel))} 토큰` : `최근 ${turns.length}턴에 RP 기록 없음`) : wait,
             `<div class="chips">${ctx ? rpChips(groups) : ''}</div><button class="ib" type="button" data-rpgear title="나누는 기준" aria-label="RP 기록 나누는 기준">${icon('gear')}</button>`,
-            ctx ? rpBody(turns, groups) : '', !rpActive());
+            ctx ? rpBody(turns, groups) : '', !rpActive(c));
         $('#ctxCards').innerHTML = chat + profile + note + rp;
         $('#ctxStatus').className = `note-line${stats.error ? ' err-text' : ''}`;
         $('#ctxStatus').textContent = stats.error || (R.room ? '' : '채팅방에서 열면 내용을 볼 수 있어요.');
@@ -2017,11 +2044,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
         requestAnimationFrame(() => {
             queued = false;
             placeTrigger();
-            if (R.panel !== 'none' && R.anchor && lastMessage() !== R.anchor) {
-                R.abort?.abort();
-                setPanel('none');
-                return;
-            }
+            if (R.panel !== 'none' && R.anchor && lastMessage() !== R.anchor) { dismiss(); return; }
             mountPanel();
         });
     }).observe(document.body, { childList: true, subtree: true });
@@ -2029,12 +2052,11 @@ text 안의 문단은 빈 줄로 구분한다.`;
     function syncRoom() {
         const next = currentRoomId();
         if (next === R.room) return;
-        R.abort?.abort();
+        dismiss();
         R.room = next;
         R.lastRequest = '';
         Object.assign(stats, { room: '', at: 0, ctx: null, error: '', loading: false });
         closePopover();
-        setPanel('none');
         placeTrigger();
         renderStats();
     }
