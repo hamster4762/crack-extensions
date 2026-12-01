@@ -1527,9 +1527,25 @@ text 안의 문단은 빈 줄로 구분한다.`;
         };
         slideFrame = requestAnimationFrame(step);
     }
-    P('#tabs').addEventListener('click', event => {
+    // 넘치는 탭 줄은 마우스로 끌어서도 넘긴다. 끌었으면 탭 클릭으로 처리하지 않는다.
+    const tabsBar = P('#tabs');
+    let tabDrag = null, tabDragged = false;
+    tabsBar.addEventListener('pointerdown', event => {
+        tabDragged = false;
+        if (event.pointerType === 'mouse' && event.button === 0) tabDrag = { x: event.clientX, left: tabsBar.scrollLeft };
+    });
+    tabsBar.addEventListener('pointermove', event => {
+        if (!tabDrag) return;
+        const dx = event.clientX - tabDrag.x;
+        if (!tabDragged && Math.abs(dx) > 4) { tabDragged = true; tabsBar.setPointerCapture(event.pointerId); }
+        if (tabDragged) tabsBar.scrollLeft = tabDrag.left - dx;
+    });
+    const endTabDrag = () => { tabDrag = null; };
+    tabsBar.addEventListener('pointerup', endTabDrag);
+    tabsBar.addEventListener('pointercancel', endTabDrag);
+    tabsBar.addEventListener('click', event => {
         const tab = event.target.closest('[data-go]');
-        if (tab) slideTo(Number(tab.dataset.go));
+        if (tab && !tabDragged) slideTo(Number(tab.dataset.go));
     });
     track.addEventListener('click', event => {
         const card = event.target.closest('.card');
