@@ -407,6 +407,18 @@ text 안의 문단은 빈 줄로 구분한다.`;
         return list.map((item, i) => ({ direction: String(item.direction || `답변 ${i + 1}`), text: item.text.trim() }));
     }
 
+    // 받는 중인 JSON 배열에서 지금까지 나온 direction/text를 읽는다. 닫히지 않은 문자열은 나온 곳까지 읽는다.
+    function streamSuggestions(raw) {
+        const list = [];
+        for (const [, key, value] of raw.matchAll(/"(direction|text)"\s*:\s*"((?:[^"\\]|\\.)*)/g)) {
+            let item = list.at(-1);
+            if (!item || key in item) list.push(item = {});
+            // 끝에 잘린 \u 이스케이프는 다음 조각이 오면 채워진다.
+            try { item[key] = JSON.parse(`"${value.replace(/\\u[0-9a-fA-F]{0,3}$/, '')}"`); } catch { item[key] = ''; }
+        }
+        return list.map((item, i) => ({ direction: item.direction || `답변 ${i + 1}`, text: (item.text || '').trim() }));
+    }
+
     // ───────────────────────── ChatGPT 구독 연결 (SIWC) ─────────────────────────
     const SIWC_ISSUER = 'https://auth.openai.com';
     const SIWC_RESOURCE = 'https://api.openai.com/v1';
@@ -446,7 +458,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
 
     function openaiHttp(url, { method = 'GET', body, token, signal, onText, timeout = 30000 } = {}) {
         return new Promise((resolve, reject) => {
-            let handle, settled = false, received = 0;
+            let handle, settled = false;
             const target = new URL(url);
             const finish = (error, value) => {
                 if (settled) return;
@@ -462,13 +474,26 @@ text 안의 문단은 빈 줄로 구분한다.`;
             signal?.addEventListener('abort', abort, { once: true });
             if (![SIWC_ISSUER, 'https://api.openai.com'].includes(target.origin)) { finish(new SuggestError('공식 OpenAI 서버만 사용할 수 있어요.')); return; }
             const textOf = r => typeof r.responseText === 'string' && r.responseText ? r.responseText : typeof r.response === 'string' ? r.response : '';
-            const readText = r => {
-                if (settled || !onText || r.status < 200 || r.status >= 300) return;
-                const text = textOf(r);
-                if (text.length > received) { const chunk = text.slice(received); received = text.length; onText(chunk); }
-            };
+            const fail = error => stop(error instanceof SuggestError ? error : new SuggestError(`OpenAI 응답 처리 실패 (${error.name || 'Error'})`));
             const guard = fn => r => {
-                try { fn(r); } catch (error) { stop(error instanceof SuggestError ? error : new SuggestError(`OpenAI 응답 처리 실패 (${error.name || 'Error'})`)); }
+                try { fn(r)?.catch?.(fail); } catch (error) { fail(error); }
+            };
+            // 스트리밍(onText): anonymous·redirect 옵션이 fetch 방식을 강제해 onprogress로는 중간 글이 오지 않으므로 스트림을 직접 읽는다.
+            // 스트림 시작 시점엔 상태 코드가 0이고 스트림 끝 신호도 오지 않아서, 상태는 readystate에서 받고 끝은 onload로 판단한다.
+            let reader = null, status = 0, pending = '', received = 0;
+            const decoder = new TextDecoder();
+            const ok = () => status >= 200 && status < 300;
+            // 상태를 알기 전에 온 조각은 모아 두었다가 정상 응답이면 넘기고, 오류 응답이면 오류 본문으로 쓴다.
+            const take = chunk => {
+                received += chunk.length;
+                pending += chunk;
+                if (ok() && pending) { const text = pending; pending = ''; onText(text); }
+            };
+            const readStream = async r => {
+                if (settled) return;
+                if (!r.response?.getReader) throw new SuggestError('OpenAI 응답 스트림을 받지 못했어요.');
+                reader = r.response.getReader();
+                for (let part; !settled && !(part = await reader.read()).done;) take(decoder.decode(part.value, { stream: true }));
             };
             const failure = event => r => {
                 if (settled) return;
@@ -486,14 +511,24 @@ text 안의 문단은 빈 줄로 구분한다.`;
                         ...(body ? { 'Content-Type': token ? 'application/json' : 'application/x-www-form-urlencoded' } : {}),
                         ...(token ? { Authorization: `Bearer ${token}` } : {}),
                     },
-                    onprogress: guard(readText),
+                    ...(onText ? {
+                        responseType: 'stream', onloadstart: guard(readStream),
+                        onreadystatechange: guard(r => { if (r.status) status = r.status; }),
+                    } : {}),
                     onload: guard(r => {
                         if (settled) return;
-                        readText(r);
+                        if (r.finalUrl && new URL(r.finalUrl).origin !== target.origin) throw new SuggestError('다른 서버로 이동한 OpenAI 응답은 허용하지 않아요.');
+                        if (onText) {
+                            if (!reader) throw new SuggestError('OpenAI 응답 스트림을 받지 못했어요.');
+                            status = r.status;
+                            take(decoder.decode());
+                            reader.cancel().catch(() => {});
+                            finish(ok() ? null : openaiError(status, pending, r.responseHeaders), { status, characters: received });
+                            return;
+                        }
                         const text = textOf(r);
-                        if (r.finalUrl && new URL(r.finalUrl).origin !== target.origin) finish(new SuggestError('다른 서버로 이동한 OpenAI 응답은 허용하지 않아요.'));
-                        else if (r.status < 200 || r.status >= 300) finish(openaiError(r.status, text, r.responseHeaders));
-                        else finish(null, onText ? { status: r.status, characters: Math.max(received, text.length) } : text);
+                        if (r.status < 200 || r.status >= 300) finish(openaiError(r.status, text, r.responseHeaders));
+                        else finish(null, text);
                     }),
                     ontimeout: failure('ontimeout'), onerror: failure('onerror'), onabort: failure('onabort'),
                 });
@@ -702,8 +737,8 @@ text 안의 문단은 빈 줄로 구분한다.`;
             });
         },
 
-        // 실패하면 그때까지 받은 글을 error.partial에 담아 던진다.
-        async generate(prompt, signal) {
+        // 받는 동안 onPartial(지금까지 받은 글)을 부른다. 실패하면 그때까지 받은 글을 error.partial에 담아 던진다.
+        async generate(prompt, signal, onPartial) {
             const { model, effort } = this.read();
             if (!model) throw new SuggestError('설정 › 연결에서 모델을 선택하세요.', { code: 'NO_AUTH' });
             const token = await this.accessToken(signal);
@@ -747,6 +782,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
                         event(buffer.slice(0, match.index));
                         buffer = buffer.slice(match.index + match[0].length);
                     }
+                    if (parts.size) onPartial?.(partial());
                 },
             }).catch(async error => {
                 if (['token_expired', 'access_token_expired'].includes(error.code)) {
@@ -869,6 +905,8 @@ text 안의 문단은 빈 줄로 구분한다.`;
         .card .put { position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px;
             background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; opacity: 0; transition: opacity .12s; pointer-events: none; }
         .card:hover .put, .card:focus-visible .put { opacity: 1; }
+        .track.streaming .card { cursor: default; background: none; }
+        .sg-tabs:not([hidden]) + .sg-status { flex: none; padding-right: 6px; }
         .skel-wrap { padding: 14px 16px; }
         .skel { height: 11px; border-radius: 4px; margin-bottom: 11px; background: linear-gradient(90deg, var(--raised) 0, var(--line-soft) 40%, var(--raised) 80%); background-size: 200% 100%; animation: sh 1.4s linear infinite; }
         @keyframes sh { to { background-position: -200% 0; } }
@@ -1373,7 +1411,18 @@ text 안의 문단은 빈 줄로 구분한다.`;
             if (controller.signal.aborted) throw new SuggestError('요청을 중지했어요.', { code: 'CANCELLED' });
             item.roomName = ctx.name;
             item.input = buildPrompt(ctx, request);
-            const result = await gpt.generate(item.input, controller.signal);
+            // 받은 글은 화면 갱신 주기에 맞춰 한 번씩만 그린다. 생성이 끝난 뒤 남은 갱신은 R.abort 검사로 버려진다.
+            let frame = 0;
+            const result = await gpt.generate(item.input, controller.signal, text => {
+                cancelAnimationFrame(frame);
+                frame = requestAnimationFrame(() => {
+                    if (R.abort !== controller || R.room !== room) return;
+                    R.results = streamSuggestions(text);
+                    P('#tabs').hidden = P('#track').hidden = !R.results.length;
+                    P('#skel').hidden = !!R.results.length;
+                    renderResults();
+                });
+            });
             item.output = result.text;
             if (result.usage) item.usage = result.usage;
             const list = parseSuggestions(result.text);
@@ -1404,6 +1453,9 @@ text 안의 문단은 빈 줄로 구분한다.`;
         P('#regen').title = state === 'loading' ? '중지' : R.lastRequest ? `다시 생성 · ${R.lastRequest}` : '다시 생성';
         P('#regen').setAttribute('aria-label', state === 'loading' ? '중지' : '다시 생성');
         if (state === 'loading') {
+            R.results = [];
+            P('#tabs').innerHTML = P('#track').innerHTML = '';
+            P('#track').scrollLeft = 0;
             const startedAt = Date.now();
             const tick = () => { P('#status').innerHTML = `<span class="spin"></span><span>생성 중 · ${Math.floor((Date.now() - startedAt) / 1000)}초</span>`; };
             tick();
@@ -1431,10 +1483,20 @@ text 안의 문단은 빈 줄로 구분한다.`;
         else if (act) openSettings(act);
     });
 
+    // 있는 탭·카드는 내용만 바꾸고 새 항목은 뒤에 붙인다. 보고 있던 카드는 그대로 둔다.
     function renderResults() {
-        P('#tabs').innerHTML = R.results.map((item, i) => `<button class="sg-tab" type="button" role="tab" data-go="${i}" aria-selected="${i === 0}"><b>${i + 1}</b>${esc(item.direction)}</button>`).join('');
-        P('#track').innerHTML = R.results.map((item, i) => `<div class="card" tabindex="0" data-i="${i}" title="입력창에 넣기">${item.text.split(/\n\s*\n/).map(p => `<p>${esc(p.trim())}</p>`).join('')}<span class="put">${icon('enter')}넣기</span></div>`).join('');
-        P('#track').scrollLeft = 0;
+        const tabs = P('#tabs'), done = R.panel === 'done', selected = currentCard();
+        track.classList.toggle('streaming', !done);
+        R.results.forEach((item, i) => {
+            if (!tabs.children[i]) {
+                tabs.insertAdjacentHTML('beforeend', `<button class="sg-tab" type="button" role="tab" data-go="${i}" aria-selected="${i === selected}"></button>`);
+                track.insertAdjacentHTML('beforeend', `<div class="card" tabindex="0" data-i="${i}"></div>`);
+            }
+            tabs.children[i].innerHTML = `<b>${i + 1}</b>${esc(item.direction)}`;
+            track.children[i].title = done ? '입력창에 넣기' : '';
+            track.children[i].innerHTML = item.text.split(/\n\s*\n/).map(p => `<p>${esc(p.trim())}</p>`).join('') + (done ? `<span class="put">${icon('enter')}넣기</span>` : '');
+        });
+        while (tabs.children.length > R.results.length) { tabs.lastElementChild.remove(); track.lastElementChild.remove(); }
     }
     const track = P('#track');
     const currentCard = () => Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
@@ -1464,7 +1526,7 @@ text 안의 문단은 빈 줄로 구분한다.`;
     });
     track.addEventListener('click', event => {
         const card = event.target.closest('.card');
-        if (card && !getSelection().toString()) putIntoInput(R.results[card.dataset.i].text);
+        if (card && R.panel === 'done' && !getSelection().toString()) putIntoInput(R.results[card.dataset.i].text);
     });
     track.addEventListener('keydown', event => {
         if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') slideTo(currentCard() + (event.key === 'ArrowRight' ? 1 : -1));
