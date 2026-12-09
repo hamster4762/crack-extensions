@@ -8,7 +8,7 @@
 // @downloadURL  https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-profile-editor.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
 
 (() => {
@@ -28,6 +28,7 @@
   const MOBILE_DIALOG_MARGIN_REM = 0.75;
   const STORAGE_KEY = 'cp-editor';
   const STORAGE_VERSION = 1;
+  const NATIVE_WAIT_MS = 2_000; // 작품 상세에서 사이트 목록이 그려지기를 기다리는 최대 시간
 
   const SELECTORS = {
     nativeSearch: 'input[aria-label="대화 프로필 검색"]',
@@ -52,7 +53,7 @@
 
   // ── UI 스타일: 편집기와 해당 팝업에만 적용 ──
   const STYLE = `
-    div[role="dialog"]:has(> #cp-editor) {
+    div[role="dialog"]:has(#cp-editor) {
       --cp-bg: #ffffff;
       --cp-sidebar-bg: #f7f7f8;
       --cp-folder-icon: #c28a1e;
@@ -97,7 +98,7 @@
       color: var(--cp-text) !important;
     }
 
-    body[data-theme="dark"] div[role="dialog"]:has(> #cp-editor) {
+    body[data-theme="dark"] div[role="dialog"]:has(#cp-editor) {
       --cp-bg: #242321;
       --cp-sidebar-bg: #1d1c1b;
       --cp-folder-icon: #d4a54a;
@@ -118,9 +119,18 @@
       --cp-chip-text-l: 82%;
     }
 
+    /* 작품 상세 팝업은 헤더·목록이 고정 높이 래퍼 안에 있어, 편집기를 둔 래퍼가 팝업 높이를 채우게 한다. */
+    div[role="dialog"]:has(#cp-editor) > :has(> #cp-editor) {
+      display: flex !important;
+      flex: 1 1 0 !important;
+      flex-direction: column !important;
+      height: auto !important;
+      min-height: 0 !important;
+    }
+
     /* 프로필 팝업 헤더(제목의 부모, PC·모바일 구조가 달라 스크립트가 cp-header로 지정):
        제목·닫기 버튼 크기와 여백을 줄여 한 줄 높이로 만든다. */
-    div[role="dialog"]:has(> #cp-editor) .cp-header {
+    div[role="dialog"]:has(#cp-editor) .cp-header {
       gap: 0.5rem !important;
       min-height: 0 !important;
       height: auto !important;
@@ -128,14 +138,14 @@
       padding: 0.25rem 0.375rem 0.25rem 0.875rem !important;
     }
 
-    div[role="dialog"]:has(> #cp-editor) .cp-header > h2 {
+    div[role="dialog"]:has(#cp-editor) .cp-header > h2 {
       flex-shrink: 0;
       margin: 0 !important;
       font-size: 1rem !important;
       font-weight: 700 !important;
     }
 
-    div[role="dialog"]:has(> #cp-editor) .cp-header > button[aria-label="닫기"] {
+    div[role="dialog"]:has(#cp-editor) .cp-header > button[aria-label="닫기"] {
       flex: 0 0 2rem;
       width: 2rem !important;
       height: 2rem !important;
@@ -143,12 +153,12 @@
       padding: 0.375rem !important;
     }
 
-    div[role="dialog"]:has(> #cp-editor) .cp-header > button[aria-label="닫기"] svg {
+    div[role="dialog"]:has(#cp-editor) .cp-header > button[aria-label="닫기"] svg {
       width: 100%;
       height: 100%;
     }
 
-    div[role="dialog"]:has(> #cp-editor) .cp-status {
+    div[role="dialog"]:has(#cp-editor) .cp-status {
       flex: 1;
       min-width: 0;
       overflow: hidden;
@@ -158,7 +168,7 @@
       white-space: nowrap;
     }
 
-    div[role="dialog"]:has(> #cp-editor) .cp-header-button,
+    div[role="dialog"]:has(#cp-editor) .cp-header-button,
     #cp-editor .cp-icon {
       display: grid;
       place-items: center;
@@ -174,17 +184,17 @@
       cursor: pointer;
     }
 
-    div[role="dialog"]:has(> #cp-editor) .cp-header-button:hover:not(:disabled),
+    div[role="dialog"]:has(#cp-editor) .cp-header-button:hover:not(:disabled),
     #cp-editor .cp-icon:hover:not(:disabled) {
       background: var(--cp-hover);
       color: var(--cp-text);
     }
 
-    div[role="dialog"]:has(> #cp-editor) .cp-header-button[aria-pressed="true"] {
+    div[role="dialog"]:has(#cp-editor) .cp-header-button[aria-pressed="true"] {
       color: var(--cp-accent);
     }
 
-    div[role="dialog"]:has(> #cp-editor) .cp-header-button:disabled {
+    div[role="dialog"]:has(#cp-editor) .cp-header-button:disabled {
       opacity: 0.4;
       cursor: not-allowed;
     }
@@ -591,7 +601,8 @@
 
     /* 사용 작품·태그: 한 줄 가로 스크롤, 스크롤바는 숨기고 PC는 드래그로 이동 */
     #cp-editor .cp-meta { display: flex; flex-direction: column; flex-shrink: 0; gap: 0.25rem; }
-    #cp-editor .cp-meta-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+    /* 칩 유무('없음' 문구)와 관계없이 행 높이를 칩 높이로 고정해 이미지 크기·행 위치가 프로필마다 같게 한다. */
+    #cp-editor .cp-meta-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; min-height: 1.375rem; }
     #cp-editor .cp-meta-label { flex: 0 0 2rem; color: var(--cp-muted); font-size: 0.75rem; font-weight: 700; }
 
     #cp-editor .cp-strip {
@@ -702,13 +713,26 @@
   // 이미지 업로드로 사이트 수정·추가 화면을 열면 제목이 바뀌므로 편집기가 붙은 팝업도 찾는다.
   function findProfileDialog() {
     return [...document.querySelectorAll('[role="dialog"]')].find((dialog) => {
-      return dialog.querySelector(':scope > #cp-editor')
+      return dialog.querySelector('#cp-editor')
         || dialog.querySelector('h2')?.textContent.trim() === DIALOG_TITLE;
     });
   }
 
   function getChatId() {
     return location.pathname.match(/\/episodes\/([a-f0-9]+)/i)?.[1] ?? null;
+  }
+
+  // 작품 상세의 '기본 설정' 팝업: 선택은 사이트가 메모리에만 들고 있다가 새 대화를 시작할 때 쓴다.
+  // 작품 상세 페이지(/detail/작품ID)와 대화방 위에 띄운 스토리 정보(/stories/작품ID/...) 양쪽에서 열린다.
+  function getDetailStoryId() {
+    return location.pathname.match(/^\/(?:detail|stories)\/([a-f0-9]+)/i)?.[1] ?? null;
+  }
+
+  // 대화방 팝업은 헤더가 팝업 바로 아래에, 작품 상세 팝업은 헤더·목록을 감싼 래퍼 안에 있다.
+  // 대화방 주소에서도 스토리 정보의 작품 상세 팝업이 열리므로 주소가 아닌 이 구조로 둘을 구분한다.
+  function findDialogHeader(dialog) {
+    const title = dialog.querySelector('h2');
+    return title?.closest('[class~="group/dialogHeader"]') ?? title?.parentElement ?? null;
   }
 
   function getAccessToken() {
@@ -830,18 +854,31 @@
       throw new Error('제작자 추천 프로필 응답 형식이 올바르지 않습니다.');
     }
 
+    return { isCopied: data.isCopied === true, profiles: profiles.map(toRecommendedProfile) };
+  }
+
+  function toRecommendedProfile(profile) {
     return {
-      isCopied: data.isCopied === true,
-      profiles: profiles.map((profile) => ({
-        id: profile._id,
-        // 사이트 수정 화면과 같이 치환 전 이름(rawName)을 편집한다.
-        name: profile.rawName ?? profile.name ?? '',
-        information: profile.information ?? '',
-        imageUrl: profile.imageUrl ?? '',
-        recommended: true,
-        current: false,
-      })),
+      id: profile._id,
+      // 사이트 수정 화면과 같이 치환 전 이름(rawName)을 편집한다.
+      name: profile.rawName ?? profile.name ?? '',
+      information: profile.information ?? '',
+      imageUrl: profile.imageUrl ?? '',
+      recommended: true,
+      current: false,
     };
+  }
+
+  // 작품 상세의 제작자 추천은 사이트와 같이 작품 정보에서 받는다.
+  async function loadStoryRecommendedProfiles(storyId) {
+    const story = unwrapData(await profileRequest('GET', `/stories/${storyId}`));
+    const profiles = story?.recommendedChatProfiles;
+
+    if (!Array.isArray(profiles)) {
+      throw new Error('작품 정보 응답 형식이 올바르지 않습니다.');
+    }
+
+    return { isCopied: false, profiles: profiles.map(toRecommendedProfile) };
   }
 
   // 프로필을 지정한 적 없는 대화는 응답에 chatProfile이 없다.
@@ -873,31 +910,36 @@
     return chats;
   }
 
-  async function loadProfileState() {
-    const chatId = getChatId();
-    if (!chatId) {
-      throw new Error('대화 ID를 찾지 못했습니다.');
+  // 작품 상세에는 대화가 없어 currentChat은 null이다.
+  async function loadProfileState(chatMode) {
+    const chatId = chatMode ? getChatId() : null;
+    const storyId = chatMode ? null : getDetailStoryId();
+    if (!chatId && !storyId) {
+      throw new Error('대화 또는 작품 ID를 찾지 못했습니다.');
     }
 
     const profileId = await getAccountProfileId();
+    if (storyId) {
+      const [profiles, recommended] = await Promise.all([
+        loadChatProfiles(profileId),
+        loadStoryRecommendedProfiles(storyId),
+      ]);
+      return { profileId, profiles, recommended, currentChat: null };
+    }
+
     const [profiles, recommended, currentChat] = await Promise.all([
       loadChatProfiles(profileId),
       loadRecommendedProfiles(chatId),
       loadChat(chatId),
     ]);
-
-    [...profiles, ...recommended.profiles].forEach((profile) => {
-      profile.current = profile.id === currentChat.profileId;
-    });
-
     return { profileId, profiles, recommended, currentChat };
   }
 
-  // ── 영구 저장: 폴더 보기·사이드바 숨김 설정과 계정별 작품·프로필 사용 카운트 ──
-  // { version, showFolders, hideSidebar, accounts: { [계정ID]: { updatedAt, lastChatCreatedAt,
+  // ── 영구 저장: 폴더 보기·사이드바 숨김·썸네일 보기 설정과 계정별 작품·프로필 사용 카운트 ──
+  // { version, showFolders, hideSidebar, gridView, accounts: { [계정ID]: { updatedAt, lastChatCreatedAt,
   //   stories: { [작품ID]: { name, profiles: { [프로필ID]: 대화 수 } } } } } }
   function createStore() {
-    return { version: STORAGE_VERSION, showFolders: false, hideSidebar: false, accounts: {} };
+    return { version: STORAGE_VERSION, showFolders: false, hideSidebar: false, gridView: false, accounts: {} };
   }
 
   function loadStore() {
@@ -1111,13 +1153,21 @@
     });
   }
 
-  // ── 기존 화면은 숨기기만 하며 원본 데이터로 읽지 않음 ──
+  // ── 사이트 화면: 숨겨 두고, 데이터는 API로 읽는다. 사이트 기능(선택·이미지 업로드)을 쓸 때만 조작한다 ──
   // 헤더와 편집기를 뺀 사이트 화면(목록, 이미지 업로드 때 여는 수정·추가 화면)을 모두 숨긴다.
+  // 헤더에서 팝업까지 올라가며, 헤더·편집기를 품지 않은 형제를 숨긴다(래퍼 구조도 같은 규칙).
   function hideNativeProfileList(dialog) {
-    const header = dialog.querySelector('h2')?.parentElement;
+    const header = findDialogHeader(dialog);
+    const hidden = [];
 
-    for (const child of dialog.children) {
-      if (child === header || child.id === 'cp-editor' || child.style.visibility === 'hidden') continue;
+    for (let kept = header; kept && kept !== dialog; kept = kept.parentElement) {
+      for (const sibling of kept.parentElement.children) {
+        if (sibling !== kept && sibling.id !== 'cp-editor') hidden.push(sibling);
+      }
+    }
+
+    for (const child of hidden) {
+      if (child.style.visibility === 'hidden') continue;
       child.style.cssText = [
         'position:absolute!important',
         'inset:0!important',
@@ -1131,9 +1181,19 @@
     }
   }
 
-  // 사이트 수정·추가 화면만 이미지 파일 입력을 가진다.
-  function findNativeForm(dialog) {
-    return [...dialog.children].find((child) => {
+  // 사이트 목록 항목은 HTML에 프로필 ID가 없고, React가 목록 key로 프로필 ID를 들고 있다.
+  // 항목에서 위로 올라가며 처음 만나는 key가 그 프로필의 ID다.
+  function nativeProfileId(item) {
+    const fiberKey = Object.keys(item).find((key) => key.startsWith('__reactFiber$'));
+    for (let fiber = item[fiberKey]; fiber; fiber = fiber.return) {
+      if (fiber.key) return fiber.key;
+    }
+    return null;
+  }
+
+  // 사이트 수정·추가 화면만 이미지 파일 입력을 가진다. container는 헤더와 편집기를 함께 품은 요소다.
+  function findNativeForm(container) {
+    return [...container.children].find((child) => {
       return child.id !== 'cp-editor' && child.querySelector('input[type="file"]');
     });
   }
@@ -1183,12 +1243,11 @@
     });
   }
 
-  // 정렬·태그 필터·폴더 접힘·썸네일 보기는 새로고침 전까지 메모리에만 유지한다.
+  // 정렬·태그 필터·폴더 접힘은 새로고침 전까지 메모리에만 유지한다.
   const viewState = {
     sortMode: DEFAULT_SORT_MODE,
     selectedTags: new Set(),
     collapsedFolders: new Set(),
-    gridView: false,
   };
   const UNSET_FOLDER_KEY = 'unset';
   const RECOMMENDED_FOLDER_KEY = 'recommended';
@@ -1262,21 +1321,29 @@
   }
 
   // ── 팝업별 임시 상태: 닫으면 폐기하며 재개방 시 새로 조회 ──
-  async function enhanceDialog(dialog) {
+  // reopen: 작품 상세에서 '이 프로필 사용' 뒤 사이트가 닫은 팝업을 다시 열기 위한 연결
+  //   { request(status): 닫히면 다시 열도록 요청, status: 다시 열린 팝업이면 보여 줄 안내 }
+  async function enhanceDialog(dialog, reopen) {
     if (dialog.querySelector('#cp-editor')) return;
+
+    // 대화방이면 대화 API로 적용하고, 작품 상세면 사이트 선택 기능으로 적용한다.
+    const title = dialog.querySelector('h2');
+    const header = findDialogHeader(dialog);
+    // 헤더와 같은 부모(대화방은 팝업, 작품 상세는 래퍼) 안에 편집기를 둔다.
+    const container = header?.parentElement ?? dialog;
+    const chatMode = container === dialog && Boolean(getChatId());
 
     const root = document.createElement('section');
     root.id = 'cp-editor';
     root.innerHTML = createEditorMarkup();
-    dialog.append(root);
+    container.append(root);
 
-    const title = dialog.querySelector('h2');
-    const header = title?.parentElement;
     header?.classList.add('cp-header');
     const status = document.createElement('span');
     status.className = 'cp-status';
     status.textContent = '프로필 정보를 불러오는 중...';
-    title?.after(status);
+    // 작품 상세는 제목·설명이 한 칸에 묶여 있어 그 칸 뒤에 둔다.
+    (title?.parentElement === header ? title : title?.closest('.cp-header > *'))?.after(status);
 
     function createHeaderButton(icon, label) {
       const button = document.createElement('button');
@@ -1328,6 +1395,9 @@
     let profiles = [];
     let recommended = { isCopied: false, profiles: [] };
     let currentChat = null;
+    // 현재 프로필: 대화방은 대화 정보로 매번 받고, 작품 상세는 팝업을 열 때 사이트 목록에서 한 번 읽는다
+    // (작품 상세에서 현재 프로필을 바꾸면 팝업을 새로 열기 때문이다).
+    let currentProfileId = null;
     let selected = null;
     // 편집 중인 이미지 URL. 적용을 눌러야 저장되며 빈 값은 기본 이미지다.
     let formImageUrl = '';
@@ -1335,6 +1405,7 @@
     const savedStore = loadStore();
     let showFolders = savedStore.showFolders;
     let hideSidebar = Boolean(savedStore.hideSidebar);
+    let gridView = Boolean(savedStore.gridView);
     let folderAccount = null;
     let folderKeys = [];
     let tagIndex = buildTagIndex([]);
@@ -1365,7 +1436,7 @@
       button.type = 'button';
       button.className = 'cp-item-select';
       // 이미지는 썸네일 보기에서만 불러온다.
-      const thumb = viewState.gridView
+      const thumb = gridView
         ? `<span class="cp-thumb">${profile.imageUrl ? `<img src="${escapeHtml(profile.imageUrl)}" alt="" loading="lazy">` : ICONS.person}</span>`
         : '';
       button.innerHTML = `
@@ -1442,14 +1513,17 @@
 
     // 버튼은 누르면 바뀔 보기를 보여준다.
     function updateViewToggle() {
-      const label = viewState.gridView ? '목록 보기' : '썸네일 보기';
-      viewToggle.innerHTML = viewState.gridView ? ICONS.list : ICONS.grid;
+      const label = gridView ? '목록 보기' : '썸네일 보기';
+      viewToggle.innerHTML = gridView ? ICONS.list : ICONS.grid;
       viewToggle.title = label;
       viewToggle.setAttribute('aria-label', label);
     }
 
     viewToggle.addEventListener('click', () => {
-      viewState.gridView = !viewState.gridView;
+      gridView = !gridView;
+      updateStore((store) => {
+        store.gridView = gridView;
+      });
       renderList();
     });
 
@@ -1473,7 +1547,7 @@
         : recommendedMatches;
 
       list.replaceChildren();
-      root.classList.toggle('is-grid', viewState.gridView);
+      root.classList.toggle('is-grid', gridView);
 
       folderKeys = [];
 
@@ -1620,11 +1694,13 @@
       folderToggle.setAttribute('aria-pressed', String(showFolders));
       addCount.textContent = `${profiles.length}/${MAX_CHAT_PROFILES}`;
       syncButton.disabled = sync.running || !accountProfileId;
-      nameInput.disabled = busy || !selected || !accountProfileId;
+      // 작품 상세에서 제작자 추천을 수정하면 사이트는 그 프로필로 새 대화를 시작하므로 여기서는 수정하지 않는다.
+      const readOnly = !chatMode && Boolean(selected?.recommended);
+      nameInput.disabled = busy || !selected || !accountProfileId || readOnly;
       informationInput.disabled = nameInput.disabled;
       avatarEditButton.disabled = nameInput.disabled;
       addButton.disabled = busy || !accountProfileId;
-      saveButton.disabled = busy || !selected || !accountProfileId;
+      saveButton.disabled = nameInput.disabled;
       useButton.disabled = busy || !selected?.id || selected.current;
     }
 
@@ -1800,57 +1876,68 @@
       }
     });
 
-    // 이미지 업로드는 사이트 기능을 그대로 쓴다. 선택한 프로필의 사이트 수정 화면(새 프로필은 추가 화면)을
-    // 숨긴 채 열고 그 파일 입력을 누르면, 형식·용량 검사와 위치 맞춤 창, 업로드를 사이트가 처리한다.
-    // 사이트 화면의 이미지가 바뀌면 그 주소를 편집 중인 이미지로 가져오고 사이트 화면은 취소로 닫는다.
+    // 이미지 업로드는 사이트 기능을 그대로 쓴다. 사이트 수정·추가 화면을 숨긴 채 열고 그 파일 입력을 누르면,
+    // 형식·용량 검사와 위치 맞춤 창, 업로드를 사이트가 처리한다. 이미지가 바뀌면 그 주소만 가져온 뒤 취소로 닫는다.
     let imageSession = null;
 
     function endImageSession() {
       if (!imageSession) return;
       imageSession.disconnect();
       imageSession = null;
-      const form = findNativeForm(dialog);
+      const form = findNativeForm(container);
       [...(form?.querySelectorAll('button') ?? [])].find((button) => button.textContent.trim() === '취소')?.click();
     }
 
-    // 사이트 목록 순서는 API 응답 순서와 같다.
-    async function openNativeForm(profile) {
-      const nativeList = dialog.querySelector(SELECTORS.nativeSearch)?.closest('[role="dialog"] > *');
-      if (!nativeList) return null;
+    // ── 숨긴 사이트 목록 조작 ──
+    // 편집기 밖의 사이트 요소만 찾는다(작품 상세는 편집기가 사이트 래퍼 안에 있다).
+    function queryNative(selector) {
+      return [...container.querySelectorAll(selector)].filter((element) => !root.contains(element));
+    }
 
-      if (profile.isNew) {
-        [...nativeList.querySelectorAll('button')].find((button) => button.textContent.trim() === '프로필 추가')?.click();
-      } else {
-        const sectionTitle = profile.recommended ? '제작자 추천' : '내 프로필';
-        const section = [...nativeList.querySelectorAll('section')]
-          .find((item) => item.querySelector('h3 span')?.textContent.trim() === sectionTitle);
-        const index = (profile.recommended ? recommended.profiles : profiles).indexOf(profile);
-        const menuButton = section?.querySelectorAll('li')[index]?.querySelector('button[aria-haspopup="menu"]');
-        if (!menuButton) return null;
-        // 사이트 메뉴는 pointerdown으로 열리고 다음 프레임에 항목이 생긴다.
+    // 사이트 목록에서 프로필 ID로 항목을 찾는다. 확장이 방금 추가한 프로필은 사이트가 다시 불러오기 전까지 없다.
+    function findNativeItem(profile) {
+      return profile.id ? queryNative('li').find((item) => nativeProfileId(item) === profile.id) ?? null : null;
+    }
+
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+    // 대화방은 선택한 프로필의 수정 화면을 쓰고, 사이트 목록에 없는 새 프로필과 작품 상세는 추가 화면을 쓴다.
+    // (작품 상세의 수정 화면은 '이 프로필로 플레이하기' 화면이라 취소로 목록에 돌아올 수 없다.)
+    async function openNativeForm() {
+      const menuButton = chatMode ? findNativeItem(selected)?.querySelector('button[aria-haspopup="menu"]') : null;
+      if (menuButton) {
+        // 사이트 메뉴는 pointerdown으로 열린다.
         menuButton.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-        [...nativeList.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent.trim() === '수정')?.click();
+        await nextFrame();
+        queryNative('[role="menuitem"]').find((item) => item.textContent.trim() === '수정')?.click();
+      } else {
+        queryNative('button').find((button) => button.textContent.trim() === '프로필 추가' && !button.disabled)?.click();
       }
+      // 사이트 화면은 다음 프레임 전에 바뀐다.
+      await nextFrame();
+      return findNativeForm(container);
+    }
 
-      return findNativeForm(dialog);
+    function nativeFormImageUrl(form) {
+      return form.querySelector('button[aria-label="프로필 이미지 변경"] img')?.getAttribute('src') ?? '';
     }
 
     async function startImageUpload() {
       endImageSession();
-      const target = selected;
-      const form = await openNativeForm(target);
+      const form = await openNativeForm();
       const fileInput = form?.querySelector('input[type="file"]');
       if (!fileInput) {
-        setStatus('사이트의 이미지 업로드 화면을 열지 못했습니다. 팝업을 다시 열어 주세요.');
+        setStatus(chatMode
+          ? '사이트의 이미지 업로드 화면을 열지 못했습니다. 팝업을 다시 열어 주세요.'
+          : '작품 상세에서는 사이트의 프로필 추가 화면으로 이미지를 올리는데, 최대 개수라 열 수 없습니다.');
         return;
       }
 
-      const savedImageUrl = target.imageUrl ?? '';
+      const initialImageUrl = nativeFormImageUrl(form);
       imageSession = new MutationObserver(() => {
         const imageButton = form.querySelector('button[aria-label="프로필 이미지 변경"]');
-        const imageUrl = imageButton?.querySelector('img')?.getAttribute('src') ?? '';
-        if (!imageButton || imageButton.disabled || !imageUrl || imageUrl === savedImageUrl) return;
+        const imageUrl = nativeFormImageUrl(form);
+        if (!imageButton || imageButton.disabled || !imageUrl || imageUrl === initialImageUrl) return;
         endImageSession();
         formImageUrl = imageUrl;
         renderAvatar();
@@ -1871,18 +1958,53 @@
       zoom.hidden = true;
     });
 
+    // 작품 상세: 사이트는 선택을 메모리에만 들고 있어, 숨긴 사이트 목록의 선택 표시로 현재 프로필을 안다.
+    function waitForNative(check) {
+      return new Promise((resolve) => {
+        if (check()) return resolve();
+        const observer = new MutationObserver(() => {
+          if (!check()) return;
+          observer.disconnect();
+          clearTimeout(timer);
+          resolve();
+        });
+        const timer = setTimeout(() => {
+          observer.disconnect();
+          resolve();
+        }, NATIVE_WAIT_MS);
+        observer.observe(container, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-pressed'] });
+      });
+    }
+
+    async function readNativeCurrentId() {
+      const findPressed = () => queryNative('li > button[aria-pressed="true"]')[0]?.closest('li');
+      // 사이트 목록은 따로 불러오므로 그려질 때까지 잠시 기다린다.
+      await waitForNative(findPressed);
+      const item = findPressed();
+      return item ? nativeProfileId(item) : null;
+    }
+
     // API 응답으로 목록을 교체하고 선택 항목만 이어받는다.
     async function refresh({ preserveSelection = false } = {}) {
       const previousId = preserveSelection ? selected?.id : null;
       const previousName = preserveSelection ? selected?.name : null;
       const previousRecommended = Boolean(selected?.recommended);
-      const state = await loadProfileState();
+      const state = await loadProfileState(chatMode);
       if (!root.isConnected || dialog.dataset.state === 'closed' || dialog.hidden) return;
 
       accountProfileId = state.profileId;
       profiles = state.profiles;
       recommended = state.recommended;
       currentChat = state.currentChat;
+      if (chatMode) {
+        currentProfileId = currentChat.profileId;
+      } else if (!currentProfileId) {
+        currentProfileId = await readNativeCurrentId();
+        if (!root.isConnected) return;
+      }
+      [...recommended.profiles, ...profiles].forEach((profile) => {
+        profile.current = profile.id === currentProfileId;
+      });
       tagIndex = buildTagIndex(profiles);
       // 내용 수정으로 더 이상 공유되지 않는 태그는 필터 선택에서 뺀다.
       viewState.selectedTags.forEach((tag) => {
@@ -1918,6 +2040,21 @@
 
     useButton.addEventListener('click', async () => {
       if (!selected?.id) return;
+
+      if (!chatMode) {
+        // 작품 상세는 사이트 선택 기능을 그대로 쓴다. 사이트는 선택을 팝업이 닫힐 때만 반영하므로,
+        // 대화방과 같이 팝업이 열린 채로 남도록 닫힌 뒤 같은 버튼으로 다시 연다.
+        // 확정된 대화가 아니므로 폴더 카운트는 건드리지 않는다.
+        endImageSession();
+        const selectButton = findNativeItem(selected)?.querySelector(':scope > button[aria-pressed]');
+        if (!selectButton) {
+          setStatus('방금 추가한 프로필이 아직 사이트 목록에 없습니다. 팝업을 다시 열면 반영됩니다.');
+          return;
+        }
+        reopen.request('현재 프로필을 변경했습니다.');
+        selectButton.click();
+        return;
+      }
 
       const chatId = getChatId();
       if (!chatId) {
@@ -2045,7 +2182,7 @@
 
     try {
       await refresh();
-      setStatus('현재 적용 중인 프로필을 선택했습니다.');
+      setStatus(reopen.status ?? '현재 적용 중인 프로필을 선택했습니다.');
       startSyncIfMissing();
     } catch (error) {
       console.error('[대화 프로필 편집기] 불러오기 실패', error);
@@ -2094,57 +2231,84 @@
     }
   }
 
-  // ── 팝업 생명주기: 숨김/닫힘 시 이전 편집기를 폐기 ──
+  // ── 뒤로가기로 팝업 닫기: 열 때 같은 주소의 기록 항목을 하나 쌓고, 뒤로가기로 그 항목이 빠지면 닫기를 누른다 ──
+  // 이 항목에서 생기는 popstate는 사이트 라우터에 전달하지 않는다(전달되면 같은 주소로 다시 이동하며 다른 팝업까지 닫힌다).
+  // 같은 대상의 리스너는 등록 순서대로 실행되므로, 스크립트를 document-start에 실행해 라우터보다 먼저 등록한다.
+  // none: 쌓은 항목 없음, pushed: 팝업이 열려 항목이 있음, leaving: 다른 방법으로 닫혀 항목을 빼는 중
+  let historyEntry = 'none';
+
+  function pushHistoryEntry() {
+    history.pushState({ ...history.state, cpProfileEditor: true }, '');
+    historyEntry = 'pushed';
+  }
+
+  // 팝업이 열린 채 다른 페이지로 이동했다면 맨 위가 이 항목이 아니므로 빼지 않는다.
+  function leaveHistoryEntry() {
+    if (historyEntry !== 'pushed') return;
+    if (history.state?.cpProfileEditor) {
+      historyEntry = 'leaving';
+      history.back();
+    } else {
+      historyEntry = 'none';
+    }
+  }
+
+  window.addEventListener('popstate', (event) => {
+    if (historyEntry === 'none') return;
+    event.stopImmediatePropagation();
+    const closeByBack = historyEntry === 'pushed';
+    historyEntry = 'none';
+    if (!closeByBack) return;
+    const dialog = findProfileDialog();
+    if (dialog?.dataset.state === 'open') dialog.querySelector('button[aria-label="닫기"]')?.click();
+  }, true);
+
+  // ── 팝업 생명주기: 열린 팝업에 편집기를 붙이고, 닫힌 팝업은 사이트가 치울 때까지 그대로 둔다 ──
   function initialize() {
     installStyle();
 
-    // ── 뒤로가기로 팝업 닫기: 열 때 같은 주소의 기록 항목을 하나 쌓고, 뒤로가기가 그 항목을 빼면 닫기를 누른다 ──
-    // 사이트 라우터가 이 popstate를 페이지 이동으로 처리하지 않도록 캡처 단계에서 전파를 막는다.
-    // none: 쌓은 항목 없음, pushed: 팝업이 열려 항목이 있음, leaving: 다른 방법으로 닫혀 항목을 빼는 중
-    let historyEntry = 'none';
-
-    function leaveHistoryEntry() {
-      if (historyEntry !== 'pushed') return;
-      historyEntry = 'leaving';
-      history.back();
-    }
-
-    window.addEventListener('popstate', (event) => {
-      if (historyEntry === 'none') return;
-      event.stopImmediatePropagation();
-      const closeByBack = historyEntry === 'pushed';
-      historyEntry = 'none';
-      if (!closeByBack) return;
-      const dialog = findProfileDialog();
-      if (dialog?.dataset.state === 'open') dialog.querySelector('button[aria-label="닫기"]')?.click();
+    // 작품 상세 팝업을 연 사이트 버튼을 알기 위해 마지막으로 누른 버튼을 기억한다.
+    let lastClickedButton = null;
+    document.addEventListener('click', (event) => {
+      lastClickedButton = event.target.closest?.('button') ?? null;
     }, true);
+
+    // 작품 상세에서 '이 프로필 사용' 뒤 사이트가 닫은 팝업을 다시 열 정보 { button, status, clicked }.
+    // 다시 여는 동안은 같은 팝업이 이어지는 것으로 보고 뒤로가기 기록 항목을 유지한다.
+    let pendingReopen = null;
 
     function syncDialog() {
       countNewChat();
       const dialog = findProfileDialog();
       if (!dialog) {
-        leaveHistoryEntry();
+        if (!pendingReopen) leaveHistoryEntry();
         return;
       }
       if (dialog.dataset.state === 'closed' || dialog.hidden) {
-        leaveHistoryEntry();
-        dialog.querySelector('#cp-editor')?.remove();
-        dialog.querySelector('.cp-status')?.remove();
-        dialog.querySelectorAll('.cp-header-button').forEach((button) => button.remove());
-        dialog.querySelector('.cp-header')?.classList.remove('cp-header');
+        if (pendingReopen && !pendingReopen.clicked) {
+          pendingReopen.clicked = true;
+          if (pendingReopen.button.isConnected) pendingReopen.button.click(); else pendingReopen = null;
+        }
+        if (!pendingReopen) leaveHistoryEntry();
         return;
       }
+      // 대화방과 작품 상세('기본 설정')에서만 편집기를 붙이고, 그 밖의 같은 제목 팝업은 사이트 화면을 그대로 둔다.
+      if (!getChatId() && !getDetailStoryId()) return;
       // 사이트가 기존 목록을 다시 그릴 수 있어 숨김은 매번 확인한다.
       // 위치 계산은 레이아웃을 강제하므로 처음 열 때와 화면 크기 변경 때만 한다.
       hideNativeProfileList(dialog);
-      if (!dialog.querySelector('#cp-editor')) {
+      // 작품 상세 팝업은 내용을 늦게 불러오므로 사이트 목록(검색창)이 그려진 뒤에 붙인다.
+      if (!dialog.querySelector('#cp-editor') && dialog.querySelector(SELECTORS.nativeSearch)) {
         updateDialogInset(dialog);
-        enhanceDialog(dialog);
-        if (historyEntry === 'none') {
-          // 사이트 라우터 상태는 그대로 두고 표시만 더한다.
-          history.pushState({ ...history.state, cpProfileEditor: true }, '');
-          historyEntry = 'pushed';
-        }
+        const opener = lastClickedButton?.isConnected && !dialog.contains(lastClickedButton) ? lastClickedButton : null;
+        enhanceDialog(dialog, {
+          status: pendingReopen?.status ?? null,
+          request(status) {
+            if (opener) pendingReopen = { button: opener, status, clicked: false };
+          },
+        });
+        pendingReopen = null;
+        if (historyEntry === 'none') pushHistoryEntry();
       }
     }
     const observer = new MutationObserver(syncDialog);
@@ -2165,5 +2329,10 @@
     syncDialog();
   }
 
-  initialize();
+  // 스타일과 팝업 감시는 문서가 준비된 뒤 시작한다.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initialize, { once: true });
+  } else {
+    initialize();
+  }
 })();
