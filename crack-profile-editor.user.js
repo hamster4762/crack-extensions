@@ -30,7 +30,7 @@
   const STORAGE_VERSION = 1;
 
   const SELECTORS = {
-    nativeCard: 'div.flex.flex-col.p-4.gap-2.rounded-lg',
+    nativeSearch: 'input[aria-label="대화 프로필 검색"]',
   };
 
   const ICONS = {
@@ -43,6 +43,11 @@
     expand: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m7 9 5 5 5-5M7 15l5 5 5-5"/></svg>',
     chevron: '<svg class="cp-folder-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>',
     folderSmall: '<svg class="cp-folder-icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    search: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
+    grid: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>',
+    list: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
+    pencil: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+    person: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0z"/></svg>',
   };
 
   // ── UI 스타일: 편집기와 해당 팝업에만 적용 ──
@@ -187,6 +192,7 @@
     #cp-editor.is-sidebar-hidden .cp-sidebar { display: none; }
 
     #cp-editor {
+      position: relative;
       display: flex;
       flex: 1 1 0;
       width: 100%;
@@ -246,6 +252,9 @@
       padding: 0 0.5rem;
       font-size: 0.8125rem;
     }
+
+    /* 검색 아이콘은 모바일에서만 보이며 누르면 입력창을 펼친다. */
+    #cp-editor .cp-search-toggle { display: none; }
 
     #cp-editor .cp-icon[aria-pressed="true"],
     #cp-editor .cp-icon[aria-expanded="true"] {
@@ -411,6 +420,45 @@
     }
 
     #cp-editor .cp-delete:hover:not(:disabled) { background: var(--cp-danger); color: #fff; }
+    #cp-editor .cp-delete.is-placeholder { visibility: hidden; }
+
+    /* ── 썸네일 보기: 사이드바 폭은 그대로 두고 칸 최소 폭(이름 5자 안팎)으로 한 행의 개수를 정한다(PC 3개, 모바일 2개) ── */
+    #cp-editor.is-grid .cp-items,
+    #cp-editor.is-grid .cp-folder-head[aria-expanded="true"] + .cp-folder-body {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(4.75rem, 1fr));
+      gap: 0.125rem;
+      padding: 0.25rem;
+    }
+
+    #cp-editor.is-grid .cp-item { position: relative; min-height: 0; border-radius: 0.5rem; }
+
+    #cp-editor.is-grid .cp-item-select {
+      flex-direction: column;
+      gap: 0.25rem;
+      padding: 0.5rem 0.25rem;
+      text-align: center;
+    }
+
+    #cp-editor.is-grid .cp-item-name { flex: none; max-width: 100%; font-weight: 600; }
+    #cp-editor.is-grid .cp-preview { flex: none; width: 100%; }
+    #cp-editor.is-grid .cp-current-badge { position: absolute; top: 0.25rem; left: 0.25rem; }
+    #cp-editor.is-grid .cp-delete { position: absolute; top: 0.125rem; right: 0.125rem; margin: 0; }
+
+    #cp-editor .cp-thumb {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      max-width: 4rem;
+      aspect-ratio: 1;
+      overflow: hidden;
+      border-radius: 50%;
+      background: var(--cp-hover);
+      color: var(--cp-muted);
+    }
+
+    #cp-editor .cp-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    #cp-editor .cp-thumb svg { width: 60%; height: 60%; }
 
     #cp-editor .cp-add {
       display: flex;
@@ -482,6 +530,65 @@
       line-height: 1.55;
     }
 
+    /* 이름·작품·태그 묶음 왼쪽에 프로필 이미지. 이미지 폭은 묶음 높이에 맞춘다(스크립트가 지정). */
+    #cp-editor .cp-head { display: flex; flex-shrink: 0; gap: 0.75rem; min-width: 0; }
+    #cp-editor .cp-head-fields { display: flex; flex: 1; flex-direction: column; gap: 0.625rem; min-width: 0; }
+    #cp-editor .cp-avatar { position: relative; flex: none; align-self: flex-start; aspect-ratio: 1; }
+
+    #cp-editor .cp-avatar-view {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      height: 100%;
+      padding: 0;
+      overflow: hidden;
+      border: 0;
+      border-radius: 50%;
+      background: var(--cp-hover);
+      color: var(--cp-muted);
+      cursor: zoom-in;
+    }
+
+    #cp-editor .cp-avatar-view:disabled { opacity: 1; cursor: default; }
+    #cp-editor .cp-avatar-view img { width: 100%; height: 100%; object-fit: cover; }
+    #cp-editor .cp-avatar-view svg { width: 60%; height: 60%; }
+
+    #cp-editor .cp-avatar-edit {
+      display: grid;
+      place-items: center;
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      width: 1.75rem;
+      height: 1.75rem;
+      padding: 0;
+      border: 1px solid var(--cp-border);
+      border-radius: 50%;
+      background: var(--cp-bg);
+      color: var(--cp-text);
+      cursor: pointer;
+    }
+
+    #cp-editor .cp-avatar-edit:hover:not(:disabled) { background: var(--cp-hover); }
+    #cp-editor .cp-avatar .cp-popover { top: 100%; left: 0; width: 12rem; }
+    #cp-editor .cp-image-help { margin: 0.25rem 0 0; padding: 0.375rem 0.5rem 0.25rem; border-top: 1px solid var(--cp-border); color: var(--cp-muted); font-size: 0.6875rem; line-height: 1.4; }
+
+    /* 확대 보기: 편집기 전체를 덮고, 누르면 닫힌다. */
+    #cp-editor .cp-zoom {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      background: #000c;
+      cursor: zoom-out;
+    }
+
+    #cp-editor .cp-zoom[hidden] { display: none; }
+    #cp-editor .cp-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 0.5rem; }
+
     /* 사용 작품·태그: 한 줄 가로 스크롤, 스크롤바는 숨기고 PC는 드래그로 이동 */
     #cp-editor .cp-meta { display: flex; flex-direction: column; flex-shrink: 0; gap: 0.25rem; }
     #cp-editor .cp-meta-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
@@ -546,11 +653,24 @@
 
     @media (max-width: 47.5rem) {
       #cp-editor .cp-sidebar { flex-basis: 36%; }
+      #cp-editor.is-grid .cp-items,
+      #cp-editor.is-grid .cp-folder-head[aria-expanded="true"] + .cp-folder-body { grid-template-columns: repeat(auto-fill, minmax(3.25rem, 1fr)); }
       #cp-editor .cp-toolbar { gap: 0; padding: 0.25rem; }
-      #cp-editor .cp-icon { flex-basis: 1.75rem; width: 1.75rem; }
-      #cp-editor .cp-search { font-size: 1rem; }
-      /* 포커스 시 오른쪽 버튼 4개(1.75rem씩)와 여백 위를 덮어 사이드바 폭까지만 넓힌다. */
-      #cp-editor .cp-search:focus { width: calc(100% + 7.25rem); }
+      /* 아이콘 6개가 좁은 사이드바 폭 안에 들어가도록 함께 줄어든다. */
+      #cp-editor .cp-icon { flex: 1 1 1.75rem; width: auto; min-width: 0; }
+      #cp-editor .cp-icon svg { width: 1rem; height: 1rem; }
+      /* 검색칸은 아이콘 자리만 차지하고, 입력창은 펼칠 때 툴바 전체를 덮는다. */
+      #cp-editor .cp-search-slot { display: contents; }
+      #cp-editor .cp-search-toggle { display: grid; }
+      #cp-editor .cp-search {
+        top: 0.25rem;
+        left: 0.25rem;
+        width: calc(100% - 0.5rem);
+        height: calc(100% - 0.5rem);
+        font-size: 1rem;
+        visibility: hidden;
+      }
+      #cp-editor .cp-toolbar.is-searching .cp-search { visibility: visible; }
       #cp-editor .cp-item-select { gap: 0.375rem; padding-left: 0.375rem; }
       #cp-editor .cp-item-name { flex-basis: 4.5em; }
       #cp-editor .cp-folder-head { padding: 0 0.375rem 0 0.25rem; }
@@ -558,7 +678,10 @@
       #cp-editor .cp-delete { margin-right: 0.125rem; }
       #cp-editor .cp-add { margin: 0.25rem; padding: 0.4375rem; }
       #cp-editor .cp-add-label { display: none; }
-      #cp-editor .cp-main { gap: 0.375rem; padding: 0.5rem; }
+      #cp-editor .cp-main,
+      #cp-editor .cp-head,
+      #cp-editor .cp-head-fields { gap: 0.375rem; }
+      #cp-editor .cp-main { padding: 0.5rem; }
       #cp-editor label { gap: 0.25rem; }
       #cp-editor input, #cp-editor textarea { padding: 0.375rem; font-size: 1rem; }
       #cp-editor .cp-actions { gap: 0.25rem; }
@@ -576,9 +699,11 @@
     document.head.append(style);
   }
 
+  // 이미지 업로드로 사이트 수정·추가 화면을 열면 제목이 바뀌므로 편집기가 붙은 팝업도 찾는다.
   function findProfileDialog() {
     return [...document.querySelectorAll('[role="dialog"]')].find((dialog) => {
-      return dialog.querySelector('h2')?.textContent.trim() === DIALOG_TITLE;
+      return dialog.querySelector(':scope > #cp-editor')
+        || dialog.querySelector('h2')?.textContent.trim() === DIALOG_TITLE;
     });
   }
 
@@ -689,10 +814,34 @@
       id: profile._id ?? profile.id,
       name: profile.name ?? '',
       information: profile.information ?? '',
+      imageUrl: profile.imageUrl ?? '',
       createdAt: profile.createdAt ?? null,
       updatedAt: profile.updatedAt ?? null,
       current: false,
     }));
+  }
+
+  // 제작자 추천 프로필은 대화마다 복사본이 생기며(isCopied), 수정·적용은 대화 API로 한다.
+  async function loadRecommendedProfiles(chatId) {
+    const data = unwrapData(await chatRequest('GET', `/v3/chats/${chatId}/recommended-chat-profiles`));
+    const profiles = data?.recommendedChatProfiles;
+
+    if (!Array.isArray(profiles)) {
+      throw new Error('제작자 추천 프로필 응답 형식이 올바르지 않습니다.');
+    }
+
+    return {
+      isCopied: data.isCopied === true,
+      profiles: profiles.map((profile) => ({
+        id: profile._id,
+        // 사이트 수정 화면과 같이 치환 전 이름(rawName)을 편집한다.
+        name: profile.rawName ?? profile.name ?? '',
+        information: profile.information ?? '',
+        imageUrl: profile.imageUrl ?? '',
+        recommended: true,
+        current: false,
+      })),
+    };
   }
 
   // 프로필을 지정한 적 없는 대화는 응답에 chatProfile이 없다.
@@ -731,16 +880,17 @@
     }
 
     const profileId = await getAccountProfileId();
-    const [profiles, currentChat] = await Promise.all([
+    const [profiles, recommended, currentChat] = await Promise.all([
       loadChatProfiles(profileId),
+      loadRecommendedProfiles(chatId),
       loadChat(chatId),
     ]);
 
-    profiles.forEach((profile) => {
+    [...profiles, ...recommended.profiles].forEach((profile) => {
       profile.current = profile.id === currentChat.profileId;
     });
 
-    return { profileId, profiles, currentChat };
+    return { profileId, profiles, recommended, currentChat };
   }
 
   // ── 영구 저장: 폴더 보기·사이드바 숨김 설정과 계정별 작품·프로필 사용 카운트 ──
@@ -961,24 +1111,31 @@
     });
   }
 
-  // ── 기존 목록은 숨기기만 하며 원본 데이터로 읽지 않음 ──
+  // ── 기존 화면은 숨기기만 하며 원본 데이터로 읽지 않음 ──
+  // 헤더와 편집기를 뺀 사이트 화면(목록, 이미지 업로드 때 여는 수정·추가 화면)을 모두 숨긴다.
   function hideNativeProfileList(dialog) {
-    const firstCard = dialog.querySelector(SELECTORS.nativeCard);
-    const nativeBody = firstCard?.closest('div.px-5.py-1')
-      ?? firstCard?.parentElement?.parentElement;
+    const header = dialog.querySelector('h2')?.parentElement;
 
-    if (!nativeBody || nativeBody.style.visibility === 'hidden') return;
+    for (const child of dialog.children) {
+      if (child === header || child.id === 'cp-editor' || child.style.visibility === 'hidden') continue;
+      child.style.cssText = [
+        'position:absolute!important',
+        'inset:0!important',
+        'width:0!important',
+        'height:0!important',
+        'overflow:hidden!important',
+        'display:block!important',
+        'visibility:hidden!important',
+        'pointer-events:none!important',
+      ].join(';');
+    }
+  }
 
-    nativeBody.style.cssText = [
-      'position:absolute!important',
-      'inset:0!important',
-      'width:0!important',
-      'height:0!important',
-      'overflow:hidden!important',
-      'display:block!important',
-      'visibility:hidden!important',
-      'pointer-events:none!important',
-    ].join(';');
+  // 사이트 수정·추가 화면만 이미지 파일 입력을 가진다.
+  function findNativeForm(dialog) {
+    return [...dialog.children].find((child) => {
+      return child.id !== 'cp-editor' && child.querySelector('input[type="file"]');
+    });
   }
 
   function escapeHtml(value) {
@@ -1004,14 +1161,18 @@
     { value: 'name', label: '이름순 (가나다순)' },
   ];
 
-  function getVisibleProfiles(profiles, query, sortMode) {
+  function matchesQuery(profiles, query) {
     const keyword = query.trim().normalize('NFC').toLocaleLowerCase('ko');
+    return profiles.filter((profile) => [profile.name, profile.information].some((text) => {
+      return text.normalize('NFC').toLocaleLowerCase('ko').includes(keyword);
+    }));
+  }
+
+  function getVisibleProfiles(profiles, query, sortMode) {
     const option = SORT_OPTIONS.find((item) => item.value === sortMode)
       ?? SORT_OPTIONS.find((item) => item.value === DEFAULT_SORT_MODE);
     const byName = (a, b) => a.name.localeCompare(b.name, 'ko');
-    return profiles.filter((profile) => [profile.name, profile.information].some((text) => {
-      return text.normalize('NFC').toLocaleLowerCase('ko').includes(keyword);
-    })).sort((a, b) => {
+    return matchesQuery(profiles, query).sort((a, b) => {
       if (!option.field) return byName(a, b);
       const left = Date.parse(a[option.field]);
       const right = Date.parse(b[option.field]);
@@ -1022,13 +1183,15 @@
     });
   }
 
-  // 정렬·태그 필터·폴더 접힘은 새로고침 전까지 메모리에만 유지한다.
+  // 정렬·태그 필터·폴더 접힘·썸네일 보기는 새로고침 전까지 메모리에만 유지한다.
   const viewState = {
     sortMode: DEFAULT_SORT_MODE,
     selectedTags: new Set(),
     collapsedFolders: new Set(),
+    gridView: false,
   };
   const UNSET_FOLDER_KEY = 'unset';
+  const RECOMMENDED_FOLDER_KEY = 'recommended';
 
   // ── 편집기 마크업 ──
   function createEditorMarkup() {
@@ -1036,10 +1199,12 @@
       <aside class="cp-sidebar">
         <div class="cp-toolbar">
           <div class="cp-search-slot">
+            <button class="cp-icon cp-search-toggle" type="button" title="검색" aria-label="검색" aria-pressed="false">${ICONS.search}</button>
             <input class="cp-search" type="search" placeholder="이름·내용 검색" aria-label="프로필 이름과 내용 검색" autocomplete="off">
           </div>
           <button class="cp-icon cp-folder-toggle" type="button" title="폴더 보기" aria-label="폴더 보기" aria-pressed="false">${ICONS.folder}</button>
           <button class="cp-icon cp-collapse-all" type="button"></button>
+          <button class="cp-icon cp-view-toggle" type="button"></button>
           <button class="cp-icon cp-filter-toggle" type="button" title="태그 필터" aria-label="태그 필터" aria-expanded="false">${ICONS.filter}<span class="cp-filter-count" hidden></span></button>
           <button class="cp-icon cp-sort" type="button" aria-label="프로필 정렬" aria-expanded="false">${ICONS.sort}</button>
           <div class="cp-popover cp-filter-menu" role="group" aria-label="태그 필터" hidden></div>
@@ -1053,18 +1218,31 @@
         <button class="cp-add" type="button" title="프로필 추가">+ <span class="cp-add-label">프로필 추가</span><span class="cp-add-count"></span></button>
       </aside>
       <div class="cp-main">
-        <label>
-          이름
-          <input class="cp-name" maxlength="12" placeholder="나의 이름">
-        </label>
-        <div class="cp-meta">
-          <div class="cp-meta-row">
-            <span class="cp-meta-label">작품</span>
-            <div class="cp-strip cp-story-strip"></div>
+        <div class="cp-head">
+          <div class="cp-avatar">
+            <button class="cp-avatar-view" type="button" aria-label="프로필 이미지 크게 보기"></button>
+            <button class="cp-avatar-edit" type="button" title="프로필 이미지 변경" aria-label="프로필 이미지 변경" aria-expanded="false">${ICONS.pencil}</button>
+            <div class="cp-popover cp-image-menu" role="group" aria-label="프로필 이미지" hidden>
+              <button type="button" data-image="upload">이미지 업로드</button>
+              <button type="button" data-image="default">기본 이미지 적용</button>
+              <p class="cp-image-help">PNG, JPG, WEBP만 업로드 가능, 5MB 이하</p>
+            </div>
           </div>
-          <div class="cp-meta-row">
-            <span class="cp-meta-label">태그</span>
-            <div class="cp-strip cp-tag-strip"></div>
+          <div class="cp-head-fields">
+            <label>
+              이름
+              <input class="cp-name" maxlength="12" placeholder="나의 이름">
+            </label>
+            <div class="cp-meta">
+              <div class="cp-meta-row">
+                <span class="cp-meta-label">작품</span>
+                <div class="cp-strip cp-story-strip"></div>
+              </div>
+              <div class="cp-meta-row">
+                <span class="cp-meta-label">태그</span>
+                <div class="cp-strip cp-tag-strip"></div>
+              </div>
+            </div>
           </div>
         </div>
         <label class="cp-information-label">
@@ -1079,6 +1257,7 @@
           <button class="cp-button cp-save is-primary" type="button">적용</button>
         </div>
       </div>
+      <div class="cp-zoom" hidden><img alt="프로필 이미지 확대"></div>
     `;
   }
 
@@ -1112,12 +1291,24 @@
     const sidebarButton = createHeaderButton(ICONS.sidebar, '사이드바 닫기');
     const syncButton = createHeaderButton(ICONS.sync, '폴더 갱신');
     const closeButton = header?.querySelector('button[aria-label="닫기"]');
-    if (closeButton) closeButton.before(sidebarButton, syncButton); else header?.append(sidebarButton, syncButton);
+    // 닫기 버튼은 사이트가 다시 그리는 묶음(프로필 수·닫기) 안에 있어, 순서가 섞이지 않게 묶음 밖 앞에 둔다.
+    const nativeActions = closeButton?.closest('.cp-header > *');
+    if (nativeActions) nativeActions.before(sidebarButton, syncButton); else header?.append(sidebarButton, syncButton);
 
     const list = root.querySelector('.cp-list');
+    const toolbar = root.querySelector('.cp-toolbar');
+    const searchToggle = root.querySelector('.cp-search-toggle');
     const searchInput = root.querySelector('.cp-search');
     const folderToggle = root.querySelector('.cp-folder-toggle');
     const collapseAllButton = root.querySelector('.cp-collapse-all');
+    const viewToggle = root.querySelector('.cp-view-toggle');
+    const headFields = root.querySelector('.cp-head-fields');
+    const avatar = root.querySelector('.cp-avatar');
+    const avatarView = root.querySelector('.cp-avatar-view');
+    const avatarEditButton = root.querySelector('.cp-avatar-edit');
+    const imageMenu = root.querySelector('.cp-image-menu');
+    const zoom = root.querySelector('.cp-zoom');
+    const zoomImage = zoom.querySelector('img');
     const filterButton = root.querySelector('.cp-filter-toggle');
     const filterCount = root.querySelector('.cp-filter-count');
     const filterMenu = root.querySelector('.cp-filter-menu');
@@ -1135,8 +1326,11 @@
 
     let accountProfileId = null;
     let profiles = [];
+    let recommended = { isCopied: false, profiles: [] };
     let currentChat = null;
     let selected = null;
+    // 편집 중인 이미지 URL. 적용을 눌러야 저장되며 빈 값은 기본 이미지다.
+    let formImageUrl = '';
     let busy = true;
     const savedStore = loadStore();
     let showFolders = savedStore.showFolders;
@@ -1170,8 +1364,13 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'cp-item-select';
+      // 이미지는 썸네일 보기에서만 불러온다.
+      const thumb = viewState.gridView
+        ? `<span class="cp-thumb">${profile.imageUrl ? `<img src="${escapeHtml(profile.imageUrl)}" alt="" loading="lazy">` : ICONS.person}</span>`
+        : '';
       button.innerHTML = `
         ${profile.current ? '<span class="cp-current-badge">현재</span>' : ''}
+        ${thumb}
         <span class="cp-item-name">${escapeHtml(profile.name || '이름 없음')}</span>
         <span class="cp-preview">${escapeHtml(profile.information)}</span>
       `;
@@ -1189,6 +1388,13 @@
       deleteButton.setAttribute('aria-label', `${profile.name || '이름 없음'} 프로필 삭제`);
       deleteButton.disabled = busy || !profile.id || profile.current || !accountProfileId;
       deleteButton.addEventListener('click', () => deleteProfile(profile));
+      // 제작자 추천은 삭제할 수 없다. 목록 열 정렬을 위해 자리만 남긴다.
+      if (profile.recommended) {
+        deleteButton.disabled = true;
+        deleteButton.classList.add('is-placeholder');
+        deleteButton.setAttribute('aria-hidden', 'true');
+        deleteButton.tabIndex = -1;
+      }
 
       item.append(button, deleteButton);
       return item;
@@ -1234,6 +1440,19 @@
       renderList();
     });
 
+    // 버튼은 누르면 바뀔 보기를 보여준다.
+    function updateViewToggle() {
+      const label = viewState.gridView ? '목록 보기' : '썸네일 보기';
+      viewToggle.innerHTML = viewState.gridView ? ICONS.list : ICONS.grid;
+      viewToggle.title = label;
+      viewToggle.setAttribute('aria-label', label);
+    }
+
+    viewToggle.addEventListener('click', () => {
+      viewState.gridView = !viewState.gridView;
+      renderList();
+    });
+
     // 저장소는 읽을 때마다 복사본이 만들어지므로 목록을 불러올 때와 폴더 갱신 직후에만 읽는다.
     function loadFolderAccount() {
       folderAccount = accountProfileId ? loadStore().accounts[accountProfileId] ?? null : null;
@@ -1247,10 +1466,21 @@
         ? sorted.filter((profile) => tagIndex.hasAll(profile, selectedTags))
         : sorted;
       const account = showFolders ? folderAccount : null;
+      // 제작자 추천은 폴더 보기와 무관하게 항상 맨 위 폴더로 묶고, 사이트 순서를 유지한다.
+      const recommendedMatches = matchesQuery(recommended.profiles, searchInput.value);
+      const visibleRecommended = selectedTags.length
+        ? recommendedMatches.filter((profile) => tagIndex.hasAll(profile, selectedTags))
+        : recommendedMatches;
 
       list.replaceChildren();
+      root.classList.toggle('is-grid', viewState.gridView);
 
       folderKeys = [];
+
+      if (visibleRecommended.length) {
+        folderKeys.push(RECOMMENDED_FOLDER_KEY);
+        list.append(createFolder(RECOMMENDED_FOLDER_KEY, '제작자 추천', visibleRecommended));
+      }
 
       if (account) {
         // 폴더 위치는 폴더 안에서 정렬상 가장 앞선 프로필의 위치를 따른다. 미설정도 하나의 폴더로 다룬다.
@@ -1277,12 +1507,16 @@
             list.append(createFolder(folder.key, folder.name, folder.members));
           });
       } else {
-        visible.forEach((profile) => list.append(createItem(profile)));
+        const items = document.createElement('div');
+        items.className = 'cp-items';
+        visible.forEach((profile) => items.append(createItem(profile)));
+        list.append(items);
       }
 
       updateCollapseAllButton();
+      updateViewToggle();
 
-      if (!visible.length) {
+      if (!visible.length && !visibleRecommended.length) {
         const empty = document.createElement('p');
         empty.className = 'cp-empty';
         empty.textContent = busy ? '불러오는 중...' : !accountProfileId
@@ -1358,20 +1592,37 @@
       }
     }
 
+    function renderAvatar() {
+      if (formImageUrl) {
+        const image = document.createElement('img');
+        image.src = formImageUrl;
+        image.alt = '';
+        avatarView.replaceChildren(image);
+      } else {
+        avatarView.innerHTML = ICONS.person;
+      }
+      avatarView.disabled = !formImageUrl;
+    }
+
     function render({ syncForm = true } = {}) {
       root.setAttribute('aria-busy', String(busy));
       renderList();
       if (syncForm) {
+        // 다른 프로필로 바뀌면 열어 둔 사이트 업로드 화면을 닫는다.
+        endImageSession();
         nameInput.value = selected?.name ?? '';
         informationInput.value = selected?.information ?? '';
+        formImageUrl = selected?.imageUrl ?? '';
         updateInformationCount();
         renderMeta();
+        renderAvatar();
       }
       folderToggle.setAttribute('aria-pressed', String(showFolders));
       addCount.textContent = `${profiles.length}/${MAX_CHAT_PROFILES}`;
       syncButton.disabled = sync.running || !accountProfileId;
       nameInput.disabled = busy || !selected || !accountProfileId;
       informationInput.disabled = nameInput.disabled;
+      avatarEditButton.disabled = nameInput.disabled;
       addButton.disabled = busy || !accountProfileId;
       saveButton.disabled = busy || !selected || !accountProfileId;
       useButton.disabled = busy || !selected?.id || selected.current;
@@ -1440,9 +1691,25 @@
     });
 
     // ── 검색·필터·정렬 ──
-    searchInput.addEventListener('input', renderList);
+    // 모바일 검색: 아이콘을 누르면 입력창을 펼치고, 포커스를 잃으면 접는다. 검색어가 있으면 아이콘을 강조한다.
+    function updateSearchToggle() {
+      searchToggle.setAttribute('aria-pressed', String(Boolean(searchInput.value)));
+    }
 
-    const popovers = [[filterButton, filterMenu], [sortButton, sortMenu]];
+    searchToggle.addEventListener('click', () => {
+      toolbar.classList.add('is-searching');
+      searchInput.focus();
+    });
+    searchInput.addEventListener('blur', () => {
+      toolbar.classList.remove('is-searching');
+      updateSearchToggle();
+    });
+    searchInput.addEventListener('input', () => {
+      renderList();
+      updateSearchToggle();
+    });
+
+    const popovers = [[filterButton, filterMenu], [sortButton, sortMenu], [avatarEditButton, imageMenu]];
 
     function closePopovers() {
       popovers.forEach(([button, menu]) => {
@@ -1510,18 +1777,111 @@
     });
 
     root.addEventListener('click', (event) => {
-      if (!event.target.closest('.cp-toolbar')) closePopovers();
+      if (!event.target.closest('.cp-toolbar, .cp-avatar')) closePopovers();
+    });
+
+    // ── 프로필 이미지: 폭을 이름·작품·태그 묶음 높이에 맞추고, 변경은 적용을 눌러야 저장 ──
+    new ResizeObserver(() => {
+      avatar.style.width = `${headFields.offsetHeight}px`;
+    }).observe(headFields);
+
+    avatarEditButton.addEventListener('click', () => togglePopover(avatarEditButton, imageMenu));
+
+    imageMenu.addEventListener('click', (event) => {
+      const action = event.target.closest('[data-image]')?.dataset.image;
+      if (!action) return;
+      closePopovers();
+      if (action === 'upload') {
+        startImageUpload();
+      } else {
+        formImageUrl = '';
+        renderAvatar();
+        setStatus('기본 이미지로 바꿨습니다. 적용을 누르면 저장됩니다.');
+      }
+    });
+
+    // 이미지 업로드는 사이트 기능을 그대로 쓴다. 선택한 프로필의 사이트 수정 화면(새 프로필은 추가 화면)을
+    // 숨긴 채 열고 그 파일 입력을 누르면, 형식·용량 검사와 위치 맞춤 창, 업로드를 사이트가 처리한다.
+    // 사이트 화면의 이미지가 바뀌면 그 주소를 편집 중인 이미지로 가져오고 사이트 화면은 취소로 닫는다.
+    let imageSession = null;
+
+    function endImageSession() {
+      if (!imageSession) return;
+      imageSession.disconnect();
+      imageSession = null;
+      const form = findNativeForm(dialog);
+      [...(form?.querySelectorAll('button') ?? [])].find((button) => button.textContent.trim() === '취소')?.click();
+    }
+
+    // 사이트 목록 순서는 API 응답 순서와 같다.
+    async function openNativeForm(profile) {
+      const nativeList = dialog.querySelector(SELECTORS.nativeSearch)?.closest('[role="dialog"] > *');
+      if (!nativeList) return null;
+
+      if (profile.isNew) {
+        [...nativeList.querySelectorAll('button')].find((button) => button.textContent.trim() === '프로필 추가')?.click();
+      } else {
+        const sectionTitle = profile.recommended ? '제작자 추천' : '내 프로필';
+        const section = [...nativeList.querySelectorAll('section')]
+          .find((item) => item.querySelector('h3 span')?.textContent.trim() === sectionTitle);
+        const index = (profile.recommended ? recommended.profiles : profiles).indexOf(profile);
+        const menuButton = section?.querySelectorAll('li')[index]?.querySelector('button[aria-haspopup="menu"]');
+        if (!menuButton) return null;
+        // 사이트 메뉴는 pointerdown으로 열리고 다음 프레임에 항목이 생긴다.
+        menuButton.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        [...nativeList.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent.trim() === '수정')?.click();
+      }
+
+      return findNativeForm(dialog);
+    }
+
+    async function startImageUpload() {
+      endImageSession();
+      const target = selected;
+      const form = await openNativeForm(target);
+      const fileInput = form?.querySelector('input[type="file"]');
+      if (!fileInput) {
+        setStatus('사이트의 이미지 업로드 화면을 열지 못했습니다. 팝업을 다시 열어 주세요.');
+        return;
+      }
+
+      const savedImageUrl = target.imageUrl ?? '';
+      imageSession = new MutationObserver(() => {
+        const imageButton = form.querySelector('button[aria-label="프로필 이미지 변경"]');
+        const imageUrl = imageButton?.querySelector('img')?.getAttribute('src') ?? '';
+        if (!imageButton || imageButton.disabled || !imageUrl || imageUrl === savedImageUrl) return;
+        endImageSession();
+        formImageUrl = imageUrl;
+        renderAvatar();
+        setStatus('이미지를 올렸습니다. 적용을 누르면 저장됩니다.');
+      });
+      imageSession.observe(form, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'disabled'] });
+      fileInput.addEventListener('cancel', endImageSession, { once: true });
+      fileInput.click();
+    }
+
+    avatarView.addEventListener('click', () => {
+      if (!formImageUrl) return;
+      zoomImage.src = formImageUrl;
+      zoom.hidden = false;
+    });
+
+    zoom.addEventListener('click', () => {
+      zoom.hidden = true;
     });
 
     // API 응답으로 목록을 교체하고 선택 항목만 이어받는다.
     async function refresh({ preserveSelection = false } = {}) {
       const previousId = preserveSelection ? selected?.id : null;
       const previousName = preserveSelection ? selected?.name : null;
+      const previousRecommended = Boolean(selected?.recommended);
       const state = await loadProfileState();
       if (!root.isConnected || dialog.dataset.state === 'closed' || dialog.hidden) return;
 
       accountProfileId = state.profileId;
       profiles = state.profiles;
+      recommended = state.recommended;
       currentChat = state.currentChat;
       tagIndex = buildTagIndex(profiles);
       // 내용 수정으로 더 이상 공유되지 않는 태그는 필터 선택에서 뺀다.
@@ -1529,10 +1889,13 @@
         if (!tagIndex.has(tag)) viewState.selectedTags.delete(tag);
       });
       loadFolderAccount();
-      selected = profiles.find((profile) => profile.id === previousId)
-        ?? profiles.find((profile) => profile.name === previousName)
-        ?? profiles.find((profile) => profile.current)
+      // 제작자 추천을 수정하면 대화별 복사본이 새 ID로 생길 수 있어 같은 종류 안에서 이름으로도 찾는다.
+      const all = [...recommended.profiles, ...profiles];
+      selected = all.find((profile) => profile.id === previousId)
+        ?? all.find((profile) => profile.name === previousName && Boolean(profile.recommended) === previousRecommended)
+        ?? all.find((profile) => profile.current)
         ?? profiles[0]
+        ?? all[0]
         ?? null;
 
       render();
@@ -1568,11 +1931,11 @@
       setStatus('프로필을 변경하는 중...');
 
       try {
-        await chatRequest(
-          'PATCH',
-          `/v3/chats/${chatId}`,
-          { chatProfileId: nextProfileId },
-        );
+        // 제작자 추천은 이 대화에 복사본이 없을 때만 원본 ID로 지정한다(사이트와 동일).
+        const body = selected.recommended && !recommended.isCopied
+          ? { recommendedChatProfile: { id: nextProfileId } }
+          : { chatProfileId: nextProfileId };
+        await chatRequest('PATCH', `/v3/chats/${chatId}`, body);
         updateStore((store) => {
           const account = store.accounts[accountProfileId];
           if (!account || !previousChat?.story.id) return;
@@ -1611,13 +1974,23 @@
       try {
         const payload = { name, information };
 
-        if (selected?.isNew) {
+        if (selected?.recommended) {
+          // 제작자 추천 수정은 이 대화의 복사본에 저장된다. 이미지는 바뀐 경우에만 보낸다(사이트와 동일).
+          const chatId = getChatId();
+          if (!chatId) {
+            throw new Error('대화 ID를 찾지 못했습니다.');
+          }
+          if (formImageUrl !== selected.imageUrl) payload.imageUrl = formImageUrl || null;
+          await chatRequest('PATCH', `/v3/chats/${chatId}`, { recommendedChatProfile: payload });
+        } else if (selected?.isNew) {
+          if (formImageUrl) payload.imageUrl = formImageUrl;
           await profileRequest(
             'POST',
             `/profiles/${accountProfileId}/chat-profiles`,
             payload,
           );
         } else if (selected?.id) {
+          payload.imageUrl = formImageUrl || null;
           await profileRequest(
             'PATCH',
             `/profiles/${accountProfileId}/chat-profiles/${selected.id}`,
