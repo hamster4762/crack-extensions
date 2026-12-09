@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 대화 프로필 편집기
 // @namespace    https://crack.wrtn.ai/
-// @version      1.3.0
+// @version      2.0.0
 // @description  대화 프로필을 2패널에서 추가, 수정, 삭제하고 현재 대화에 적용합니다. (version 관리방식: 크랙UI변경.기능추가및수정.핫픽스)
 // @match        https://crack.wrtn.ai/*
 // @updateURL    https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-profile-editor.user.js
@@ -2097,11 +2097,37 @@
   // ── 팝업 생명주기: 숨김/닫힘 시 이전 편집기를 폐기 ──
   function initialize() {
     installStyle();
+
+    // ── 뒤로가기로 팝업 닫기: 열 때 같은 주소의 기록 항목을 하나 쌓고, 뒤로가기가 그 항목을 빼면 닫기를 누른다 ──
+    // 사이트 라우터가 이 popstate를 페이지 이동으로 처리하지 않도록 캡처 단계에서 전파를 막는다.
+    // none: 쌓은 항목 없음, pushed: 팝업이 열려 항목이 있음, leaving: 다른 방법으로 닫혀 항목을 빼는 중
+    let historyEntry = 'none';
+
+    function leaveHistoryEntry() {
+      if (historyEntry !== 'pushed') return;
+      historyEntry = 'leaving';
+      history.back();
+    }
+
+    window.addEventListener('popstate', (event) => {
+      if (historyEntry === 'none') return;
+      event.stopImmediatePropagation();
+      const closeByBack = historyEntry === 'pushed';
+      historyEntry = 'none';
+      if (!closeByBack) return;
+      const dialog = findProfileDialog();
+      if (dialog?.dataset.state === 'open') dialog.querySelector('button[aria-label="닫기"]')?.click();
+    }, true);
+
     function syncDialog() {
       countNewChat();
       const dialog = findProfileDialog();
-      if (!dialog) return;
+      if (!dialog) {
+        leaveHistoryEntry();
+        return;
+      }
       if (dialog.dataset.state === 'closed' || dialog.hidden) {
+        leaveHistoryEntry();
         dialog.querySelector('#cp-editor')?.remove();
         dialog.querySelector('.cp-status')?.remove();
         dialog.querySelectorAll('.cp-header-button').forEach((button) => button.remove());
@@ -2114,6 +2140,11 @@
       if (!dialog.querySelector('#cp-editor')) {
         updateDialogInset(dialog);
         enhanceDialog(dialog);
+        if (historyEntry === 'none') {
+          // 사이트 라우터 상태는 그대로 두고 표시만 더한다.
+          history.pushState({ ...history.state, cpProfileEditor: true }, '');
+          historyEntry = 'pushed';
+        }
       }
     }
     const observer = new MutationObserver(syncDialog);
