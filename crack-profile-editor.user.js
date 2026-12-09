@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 대화 프로필 편집기
 // @namespace    https://crack.wrtn.ai/
-// @version      2.0.1
+// @version      2.0.2
 // @description  대화 프로필을 2패널에서 추가, 수정, 삭제하고 현재 대화에 적용합니다. (version 관리방식: 크랙UI변경.기능추가및수정.핫픽스)
 // @match        https://crack.wrtn.ai/*
 // @updateURL    https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-profile-editor.user.js
@@ -742,9 +742,11 @@
   }
 
   // 작품 상세의 '기본 설정' 팝업: 선택은 사이트가 메모리에만 들고 있다가 새 대화를 시작할 때 쓴다.
-  // 작품 상세 페이지(/detail/작품ID)와 대화방 위에 띄운 스토리 정보(/stories/작품ID/...) 양쪽에서 열린다.
+  // 작품 상세 페이지(/detail/작품ID)에서 열리거나, 홈·대화방 등 어디서든 띄운 스토리 정보 팝업에서 열린다.
+  // 스토리 정보 팝업은 주소에 작품 ID가 없을 수 있어 팝업 안의 작품 상세 링크에서 읽는다.
   function getDetailStoryId() {
-    return location.pathname.match(/^\/(?:detail|stories)\/([a-f0-9]+)/i)?.[1] ?? null;
+    const detailLink = document.querySelector('[role="dialog"] a[href^="/detail/"]');
+    return (detailLink?.getAttribute('href') ?? location.pathname).match(/^\/detail\/([a-f0-9]+)/i)?.[1] ?? null;
   }
 
   // 대화방 팝업은 헤더가 팝업 바로 아래에, 작품 상세 팝업은 헤더·목록을 감싼 래퍼 안에 있다.
