@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 대화 프로필 편집기
 // @namespace    https://crack.wrtn.ai/
-// @version      2.0.0
+// @version      2.0.1
 // @description  대화 프로필을 2패널에서 추가, 수정, 삭제하고 현재 대화에 적용합니다. (version 관리방식: 크랙UI변경.기능추가및수정.핫픽스)
 // @match        https://crack.wrtn.ai/*
 // @updateURL    https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-profile-editor.user.js
