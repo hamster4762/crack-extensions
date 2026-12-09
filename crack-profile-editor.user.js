@@ -8,7 +8,7 @@
 // @downloadURL  https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-profile-editor.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @run-at       document-start
+// @run-at       document-idle
 // ==/UserScript==
 
 (() => {
@@ -136,6 +136,25 @@
       height: auto !important;
       margin: 0 !important;
       padding: 0.25rem 0.375rem 0.25rem 0.875rem !important;
+    }
+
+    /* 작품 상세: 제목·설명 칸이 남는 폭을 모두 차지해 상태 문구를 밀어내므로 제목 폭만 쓰고 설명은 숨긴다.
+       닫기 버튼 칸의 위치 보정도 풀어 한 줄 가운데에 맞춘다. */
+    div[role="dialog"]:has(#cp-editor) .cp-header {
+      align-items: center !important;
+    }
+
+    div[role="dialog"]:has(#cp-editor) .cp-header > :has(> h2) {
+      flex: 0 0 auto !important;
+    }
+
+    div[role="dialog"]:has(#cp-editor) .cp-header > :has(> h2) > p {
+      display: none !important;
+    }
+
+    div[role="dialog"]:has(#cp-editor) .cp-header > :has(> button[aria-label="닫기"]) {
+      align-self: center !important;
+      margin: 0 !important;
     }
 
     div[role="dialog"]:has(#cp-editor) .cp-header > h2 {
@@ -2046,9 +2065,19 @@
         // 대화방과 같이 팝업이 열린 채로 남도록 닫힌 뒤 같은 버튼으로 다시 연다.
         // 확정된 대화가 아니므로 폴더 카운트는 건드리지 않는다.
         endImageSession();
-        const selectButton = findNativeItem(selected)?.querySelector(':scope > button[aria-pressed]');
+        const profile = selected;
+        const findSelectButton = () => findNativeItem(profile)?.querySelector(':scope > button[aria-pressed]');
+        if (!findSelectButton()) {
+          // 사이트 목록은 팝업을 열 때 불러오고, 이후에는 창 포커스 때만 다시 불러온다(5초에 한 번).
+          // 확장이 방금 추가한 프로필은 같은 신호를 보내 사이트 목록에 불러온다.
+          setStatus('사이트 목록을 갱신하는 중...');
+          window.dispatchEvent(new Event('focus'));
+          await waitForNative(findSelectButton);
+          if (!root.isConnected) return;
+        }
+        const selectButton = findSelectButton();
         if (!selectButton) {
-          setStatus('방금 추가한 프로필이 아직 사이트 목록에 없습니다. 팝업을 다시 열면 반영됩니다.');
+          setStatus('사이트 목록을 아직 갱신하지 못했습니다. 잠시 후 다시 눌러 주세요.');
           return;
         }
         reopen.request('현재 프로필을 변경했습니다.');
@@ -2232,13 +2261,17 @@
   }
 
   // ── 뒤로가기로 팝업 닫기: 열 때 같은 주소의 기록 항목을 하나 쌓고, 뒤로가기로 그 항목이 빠지면 닫기를 누른다 ──
-  // 이 항목에서 생기는 popstate는 사이트 라우터에 전달하지 않는다(전달되면 같은 주소로 다시 이동하며 다른 팝업까지 닫힌다).
-  // 같은 대상의 리스너는 등록 순서대로 실행되므로, 스크립트를 document-start에 실행해 라우터보다 먼저 등록한다.
+  // 이 항목을 뺄 때 사이트 라우터(Next.js)가 같은 주소로 다시 이동하면 스토리 정보 팝업 등이 닫힌다.
+  // 라우터는 확장보다 먼저 popstate를 받을 수 있어 이벤트를 막을 수 없으므로, 돌아갈 항목의 라우터 표시(__N)를
+  // 잠시 꺼 라우터가 무시하게 하고 돌아온 뒤 되돌린다. (되돌리지 못해도 두 항목의 주소가 같아 이동에는 영향이 없다.)
   // none: 쌓은 항목 없음, pushed: 팝업이 열려 항목이 있음, leaving: 다른 방법으로 닫혀 항목을 빼는 중
   let historyEntry = 'none';
+  let routerState = null;
 
   function pushHistoryEntry() {
-    history.pushState({ ...history.state, cpProfileEditor: true }, '');
+    routerState = history.state;
+    history.replaceState({ ...routerState, __N: false }, '');
+    history.pushState({ ...routerState, cpProfileEditor: true }, '');
     historyEntry = 'pushed';
   }
 
@@ -2250,12 +2283,14 @@
       history.back();
     } else {
       historyEntry = 'none';
+      routerState = null;
     }
   }
 
-  window.addEventListener('popstate', (event) => {
+  window.addEventListener('popstate', () => {
     if (historyEntry === 'none') return;
-    event.stopImmediatePropagation();
+    history.replaceState(routerState, '');
+    routerState = null;
     const closeByBack = historyEntry === 'pushed';
     historyEntry = 'none';
     if (!closeByBack) return;
@@ -2329,10 +2364,5 @@
     syncDialog();
   }
 
-  // 스타일과 팝업 감시는 문서가 준비된 뒤 시작한다.
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initialize, { once: true });
-  } else {
-    initialize();
-  }
+  initialize();
 })();
