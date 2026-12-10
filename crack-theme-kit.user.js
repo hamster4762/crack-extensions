@@ -20,7 +20,7 @@
  *    ├─ ['presets', 프리셋 ID]
  *    │  ├─ name: string
  *    │  └─ settings
- *    │     ├─ theme: string             // THEMES[].id
+ *    │     ├─ theme: string             // THEMES[].id 또는 내 테마 ID
  *    │     ├─ palette: number
  *    │     ├─ autoColors: boolean
  *    │     ├─ colors: string[12] | null  // 팔레트와 같은 순서
@@ -54,9 +54,12 @@
  *    │     └─ sendShape: boolean
  *    ├─ ['images', 이미지 ID]
  *    │  └─ blob: Blob
- *    └─ ['fonts', 폰트 ID]
+ *    ├─ ['fonts', 폰트 ID]
+ *    │  ├─ name: string
+ *    │  └─ source: string
+ *    └─ ['themes', 내 테마 ID]          // 'u-'로 시작
  *       ├─ name: string
- *       └─ source: string
+ *       └─ css: string                  // 색 조합은 CSS의 PALETTE_VARS 선언에서 읽는다
  */
 
 (function () {
@@ -8915,7 +8918,7 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
   const DATA_VERSION = 'v1';
   const CATEGORIES = [
     ['basic', '기본'], ['cute', '귀여움'], ['paper', '종이'],
-    ['classic', '고전'], ['scifi', 'SF'], ['nature', '자연'],
+    ['classic', '고전'], ['scifi', 'SF'], ['nature', '자연'], ['custom', '내 테마'],
   ];
   const DEFAULT_COLORS = ['#fafafa', '#85837d', '#fafafa', '#84827e', '#fafafa', '#b29aa6', '#fdfbfc', '#a89aa6', '#f4eef1', '#e8e0e4', '#f0e0e8', '#c8a6b6'];
 
@@ -8960,14 +8963,221 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
+  // ── 내 테마: 저장된 CSS로 THEMES와 같은 모양의 정보를 만든다.
+  // 색 조합 변수. 순서는 palettes[].dark/light와 같다.
+  const PALETTE_VARS = ['--ctk-readable-text', '--ctk-muted-text', '--ctk-strong-text', '--ctk-italic-text', '--ctk-strong-highlight-text',
+    '--ctk-dialogue-bg', '--ctk-dialogue-text', '--ctk-thought-bg', '--ctk-thought-text', '--ctk-italic-bg', '--ctk-strong-bg', '--ctk-code-bg'];
+  // 내 테마 CSS는 모두 html.ctk-bg-active[data-ctk-ui-style]로 시작한다(기본 테마 규칙과 같은 우선순위).
+  const PALETTE_SELECTORS = { dark: 'html.ctk-bg-active[data-ctk-ui-style]', light: 'html.ctk-bg-active[data-ctk-ui-style][data-ctk-theme="light"]' };
+  const isCustomTheme = id => data.themes.has(id);
+  function cssRules(css) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    return [...sheet.cssRules];
+  }
+  // 색 블록이 없으면 null. 빠진 변수는 다크는 기본 색, 라이트는 다크 값으로 채운다.
+  function readPalette(css) {
+    const found = { dark: null, light: null };
+    for (const rule of cssRules(css)) {
+      const mode = Object.keys(PALETTE_SELECTORS).find(m => rule.selectorText === PALETTE_SELECTORS[m]);
+      if (!mode) continue;
+      for (const [i, name] of PALETTE_VARS.entries()) {
+        const v = rule.style.getPropertyValue(name).trim();
+        if (!v) continue;
+        if (!/^#[0-9a-f]{6}$/i.test(v)) return { error: `색 변수 ${name}의 값 '${v}'을(를) #rrggbb 형식으로 바꿔 주세요.` };
+        (found[mode] ||= [])[i] = v;
+      }
+    }
+    const dark = found.dark && DEFAULT_COLORS.map((c, i) => found.dark[i] || c);
+    const light = found.light && (dark || DEFAULT_COLORS).map((c, i) => found.light[i] || c);
+    return { dark, light };
+  }
+  // 내 테마 편집 창의 '?'로 보여 주는 AI용 제작 지침
+  const THEME_GUIDE = `# 크랙 테마 킷 · 내 테마 제작 지침
+
+## 역할
+너는 웹소설·롤플레이 채팅 화면을 꾸미는 UI 디자이너다. 사용자가 말한 분위기를 하나의 모티프(예: 달과 별, 레이스, 회로, 압화, 고서의 장식선)로 정하고, 그 모티프를 SVG로 그려 화면 곳곳에 일관되게 새긴 테마 CSS를 만든다.
+
+## 출력
+1. 콘셉트 3줄: 모티프 · 재질(유리/종이/천/금속 등) · 포인트 색
+2. css 코드 블록 하나 (테마 전체)
+분위기를 듣지 못했다면 먼저 한 번 묻는다.
+
+## 작성 규칙
+- 모든 선택자는 html.ctk-bg-active[data-ctk-ui-style] 로 시작한다. 이 접두어가 기본 스타일과 같은 우선순위를 만든다.
+- 다크·라이트 두 모드를 모두 만든다. 라이트 값은 [data-ctk-theme="light"] 를 덧붙인 규칙에 쓴다.
+- 선언에는 !important 를 붙인다. 색 조합 블록의 12개 변수만 예외다.
+- SVG는 테마 전용 변수에 담아 재사용한다: --my-이름: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' …>…</svg>")
+  속성은 작은따옴표, 색의 # 은 %23 으로 쓴다.
+- 한 가지 모양을 두 모드에서 다른 색으로 쓰려면 mask 를 쓴다: background: var(--my-accent); -webkit-mask: var(--my-shape) center/contain no-repeat; mask: var(--my-shape) center/contain no-repeat;
+- 표면 배경의 알파에는 --ctk-theme-surface-alpha(사용자의 UI 불투명도, 0.18~1)를 곱한다. 배경 이미지가 비쳐 보이게 하는 값이다.
+- 말풍선 장식(::before/::after)은 말풍선에 position:relative; isolation:isolate; overflow:visible 을 주고, 본문(.wrtn-markdown)에 position:relative; z-index:1 을 줘서 글자 아래에 깔리게 한다. 장식은 테두리 근처(안쪽 10px 이내 또는 테두리 바깥)에 둔다.
+
+## 꾸밀 곳과 선택자
+(P = html.ctk-bg-active[data-ctk-ui-style])
+- 말풍선 ........ P [data-ctk-bubble="chat"]  ::before ::after 로 모서리 장식·배지
+- 입력창 ........ P main [data-ctk-input-box]
+- 추천 답변 ..... P main [data-ctk-suggestion-button]
+- 수정 중 말풍선 P main [data-ctk-edit-bubble]
+- 코드블록 ...... P[data-ctk-code-bg="on"] main [data-ctk-codeblock] / [data-ctk-codeblock-head] / [data-ctk-codeblock-body]
+- 제목·목록·인용·구분선: P[data-ctk-markdown-decor="on"] main [data-ctk-message-group] .wrtn-markdown 뒤에 h1~h3, ul>li, blockquote, hr
+  (제목 앞 기호는 ::before, 구분선 hr 은 SVG 배경, 목록 기호는 --ctk-md-list-marker 문자열)
+- 소설형 메시지 사이 구분선: P 에 --ctk-novel-sep-bg(배경 값), --ctk-novel-sep-box-height(높이) 변수로 지정
+- 마크다운 장식 색: P[data-ctk-markdown-decor="on"] 에 --ctk-md-accent, --ctk-md-accent-soft, --ctk-md-line, --ctk-md-quote-line, --ctk-md-code-bg, --ctk-md-code-text
+본문 글자(p, span, em, strong)와 대사 강조는 아래 색 조합으로 칠해지므로 색 조합 블록에서만 정한다.
+
+## 색 조합 블록
+이 두 선택자 그대로, 12개 변수 모두 #rrggbb 로 쓴다. 사용자의 '색·강조' 설정과 연결된다.
+P { … }  (다크)    P[data-ctk-theme="light"] { … }  (라이트)
+- --ctk-readable-text 본문 / --ctk-muted-text 묘사 / --ctk-strong-text 강조·제목 / --ctk-italic-text 기울임 / --ctk-strong-highlight-text 굵게
+- --ctk-dialogue-text 대사 글자 / --ctk-thought-text 생각 글자
+- --ctk-dialogue-bg, --ctk-thought-bg, --ctk-italic-bg, --ctk-strong-bg: 글자 아래 60%에 20~34% 투명도로 칠하는 형광펜 색(중간 명도)
+- --ctk-code-bg: 코드블록 강조색
+대사·생각 글자는 말풍선 표면 위에서 읽히는 색이다: 다크 모드는 본문처럼 밝게, 라이트 모드는 본문처럼 짙게, 포인트 색을 살짝 섞는다.
+
+## 디자인 방향
+- 모티프 SVG 3~5개(모서리 장식, 작은 배지, 구분선, 제목 기호 등)를 말풍선·제목·구분선·코드블록·입력창에 반복해 통일감을 만든다.
+- SVG는 가는 선(0.6~1.2px)과 작은 면으로 그리고, 포인트 색에 투명도를 줘서 은은하게 둔다.
+- 색은 중립 표면 + 포인트 1색 + 보조 1색. 다크 모드 표면은 색을 띤 짙은 회색, 글자는 미색.
+- 모서리 반경·선 굵기·그림자를 모든 표면에 같은 규칙으로 쓴다.
+
+## 예시: 달빛 편지
+콘셉트: 초승달과 별 · 남색 유리 · 달빛 금색
+
+\`\`\`css
+/* 색 조합 */
+html.ctk-bg-active[data-ctk-ui-style] {
+  --ctk-readable-text: #e3e6ee; --ctk-muted-text: #9ca3b4; --ctk-strong-text: #f5f1e4;
+  --ctk-italic-text: #c5cbe0; --ctk-strong-highlight-text: #f3e6bd;
+  --ctk-dialogue-bg: #cdb878; --ctk-dialogue-text: #f4ebcf;
+  --ctk-thought-bg: #8fa6d6; --ctk-thought-text: #dfe7fa;
+  --ctk-italic-bg: #8f9bbd; --ctk-strong-bg: #cdb878; --ctk-code-bg: #cdb878;
+}
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-theme="light"] {
+  --ctk-readable-text: #2b2f3c; --ctk-muted-text: #6a7082; --ctk-strong-text: #1c2030;
+  --ctk-italic-text: #4b5674; --ctk-strong-highlight-text: #6b5420;
+  --ctk-dialogue-bg: #d8c48a; --ctk-dialogue-text: #6e5418;
+  --ctk-thought-bg: #a9bbe2; --ctk-thought-text: #2f4a80;
+  --ctk-italic-bg: #c0c8dc; --ctk-strong-bg: #dcc88f; --ctk-code-bg: #b39a58;
+}
+
+/* 테마 변수: 표면·선·모티프 */
+html.ctk-bg-active[data-ctk-ui-style] {
+  --my-accent: #cdb878 !important;
+  --my-line: rgba(205,184,120,.26) !important;
+  --my-surface: rgba(22,26,40,calc(var(--ctk-theme-surface-alpha,.86) * .84)) !important;
+  --my-surface-2: rgba(30,35,54,calc(var(--ctk-theme-surface-alpha,.86) * .84)) !important;
+  --my-shadow: 0 12px 32px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.05) !important;
+  --my-corner: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><g fill='none' stroke='black' stroke-linecap='round'><path d='M3 37V16Q3 3 16 3h21' stroke-width='1'/><path d='M7 30V18Q7 7 18 7h12' stroke-width='.6' opacity='.5'/></g></svg>") !important;
+  --my-moon: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M10.5 2a6 6 0 1 0 3.5 10.6A5 5 0 0 1 10.5 2z'/></svg>") !important;
+  --my-star: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M5 0l1.2 3.8L10 5 6.2 6.2 5 10 3.8 6.2 0 5l3.8-1.2z'/></svg>") !important;
+  --my-divider: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 168 14'><path d='M2 7h62M104 7h62' stroke='%23cdb878' stroke-opacity='.45'/><g fill='%23cdb878'><path d='M84 1.5l1.4 4.1 4.1 1.4-4.1 1.4L84 12.5l-1.4-4.1L78.5 7l4.1-1.4z'/><circle cx='72' cy='7' r='1.2' opacity='.7'/><circle cx='96' cy='7' r='1.2' opacity='.7'/></g></svg>") !important;
+  --ctk-novel-sep-box-height: 14px !important;
+  --ctk-novel-sep-bg: var(--my-divider) center / 168px 14px no-repeat !important;
+}
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-theme="light"] {
+  --my-accent: #a08840 !important;
+  --my-line: rgba(120,100,50,.24) !important;
+  --my-surface: rgba(255,253,247,calc(var(--ctk-theme-surface-alpha,.86) * .92)) !important;
+  --my-surface-2: rgba(246,242,230,calc(var(--ctk-theme-surface-alpha,.86) * .92)) !important;
+  --my-shadow: 0 10px 26px rgba(70,60,30,.12), inset 0 1px 0 rgba(255,255,255,.8) !important;
+  --my-divider: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 168 14'><path d='M2 7h62M104 7h62' stroke='%23a08840' stroke-opacity='.45'/><g fill='%23a08840'><path d='M84 1.5l1.4 4.1 4.1 1.4-4.1 1.4L84 12.5l-1.4-4.1L78.5 7l4.1-1.4z'/><circle cx='72' cy='7' r='1.2' opacity='.7'/><circle cx='96' cy='7' r='1.2' opacity='.7'/></g></svg>") !important;
+}
+
+/* 말풍선: 좌상단 장식선 + 윗변의 초승달 배지 */
+html.ctk-bg-active[data-ctk-ui-style] [data-ctk-bubble="chat"] {
+  position: relative !important; isolation: isolate !important; overflow: visible !important;
+  border: 1px solid var(--my-line) !important; border-radius: 18px !important;
+  background: linear-gradient(180deg, var(--my-surface-2), var(--my-surface)) !important;
+  box-shadow: var(--my-shadow) !important;
+  backdrop-filter: blur(var(--ctk-glass-blur,10px)) !important; -webkit-backdrop-filter: blur(var(--ctk-glass-blur,10px)) !important;
+}
+html.ctk-bg-active[data-ctk-ui-style] [data-ctk-bubble="chat"]::before {
+  content: "" !important; position: absolute !important; left: 0 !important; top: 0 !important;
+  width: 40px !important; height: 40px !important; z-index: 0 !important; pointer-events: none !important;
+  background: var(--my-accent) !important; opacity: .7 !important;
+  -webkit-mask: var(--my-corner) center/contain no-repeat !important; mask: var(--my-corner) center/contain no-repeat !important;
+}
+html.ctk-bg-active[data-ctk-ui-style] [data-ctk-bubble="chat"]::after {
+  content: "" !important; position: absolute !important; right: 22px !important; top: -7px !important;
+  width: 14px !important; height: 14px !important; z-index: 2 !important; pointer-events: none !important;
+  background: var(--my-accent) !important;
+  -webkit-mask: var(--my-moon) center/contain no-repeat !important; mask: var(--my-moon) center/contain no-repeat !important;
+}
+html.ctk-bg-active[data-ctk-ui-style] [data-ctk-bubble="chat"] .wrtn-markdown { position: relative !important; z-index: 1 !important; }
+
+/* 입력창·추천 답변·수정 중 */
+html.ctk-bg-active[data-ctk-ui-style] main [data-ctk-input-box] {
+  border: 1px solid var(--my-line) !important; border-top-color: var(--my-accent) !important; border-radius: 18px !important;
+  background: var(--my-surface) !important; background-image: none !important; box-shadow: var(--my-shadow) !important;
+}
+html.ctk-bg-active[data-ctk-ui-style] main [data-ctk-suggestion-button] {
+  border: 1px solid var(--my-line) !important; border-radius: 14px !important;
+  background: var(--my-surface) !important; background-image: none !important; color: var(--ctk-readable-text) !important;
+}
+html.ctk-bg-active[data-ctk-ui-style] main [data-ctk-edit-bubble] {
+  border: 1px dashed var(--my-line) !important; border-radius: 18px !important; background: var(--my-surface-2) !important;
+}
+
+/* 코드블록: 별 하나가 붙은 머리줄 */
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock] {
+  position: relative !important; border: 1px solid var(--my-line) !important; border-radius: 12px !important;
+  background: transparent !important; box-shadow: var(--my-shadow) !important;
+}
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock-head] {
+  padding-left: 26px !important; border-bottom: 1px solid var(--my-line) !important;
+  background: linear-gradient(90deg, rgba(var(--ctk-code-rgb),.16), rgba(var(--ctk-code-rgb),.04)) !important;
+}
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock-head]::before {
+  content: "" !important; position: absolute !important; left: 10px !important; top: 13px !important;
+  width: 9px !important; height: 9px !important; background: var(--my-accent) !important;
+  -webkit-mask: var(--my-star) center/contain no-repeat !important; mask: var(--my-star) center/contain no-repeat !important;
+}
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock-body] { background: rgba(10,12,22,.5) !important; }
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-theme="light"][data-ctk-code-bg="on"] main [data-ctk-codeblock-body] { background: rgba(160,136,64,.06) !important; }
+
+/* 마크다운: 달 제목, 별 목록, 달 구분선 */
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] {
+  --ctk-md-accent: var(--my-accent) !important; --ctk-md-accent-soft: rgba(205,184,120,.14) !important; --ctk-md-line: var(--my-line) !important;
+  --ctk-md-quote-line: rgba(205,184,120,.5) !important; --ctk-md-code-bg: rgba(205,184,120,.10) !important; --ctk-md-code-text: var(--ctk-strong-text) !important;
+  --ctk-md-list-marker: "✦  " !important; --ctk-md-heading-prefix: "" !important;
+}
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-ctk-message-group] .wrtn-markdown :is(h1,h2,h3)::before {
+  content: "" !important; display: inline-block !important; width: .72em !important; height: .72em !important;
+  margin-right: .4em !important; vertical-align: -.04em !important; background: var(--my-accent) !important;
+  -webkit-mask: var(--my-moon) center/contain no-repeat !important; mask: var(--my-moon) center/contain no-repeat !important;
+}
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-ctk-message-group] .wrtn-markdown hr {
+  height: 14px !important; margin: 1.4em 0 !important; border: 0 !important;
+  background: var(--my-divider) center / 168px 14px no-repeat !important;
+}
+\`\`\`
+`;
+  const customThemes = new WeakMap(); // 저장 레코드 → THEMES 모양
+  function themeOf(id) {
+    if (Object.hasOwn(THEME_BY_ID, id)) return THEME_BY_ID[id];
+    const record = data.themes.get(id);
+    if (!record) return undefined;
+    let t = customThemes.get(record);
+    if (!t) {
+      const { dark = null, light = null } = readPalette(record.css);
+      t = {
+        id, label: record.name, desc: '내 테마', cat: 'custom',
+        palettes: [{ label: '기준', swatch: [0, 5, 7].map(i => (dark || DEFAULT_COLORS)[i]), dark, light }],
+      };
+      customThemes.set(record, t);
+    }
+    return t;
+  }
+
   function normalizeSettings(s) {
-    if (!THEME_BY_ID[s.theme]) s.theme = DEFAULTS.theme;
-    s.palette = clamp(Math.round(s.palette) || 0, 0, THEME_BY_ID[s.theme].palettes.length - 1);
+    if (!themeOf(s.theme)) s.theme = DEFAULTS.theme;
+    s.palette = clamp(Math.round(s.palette) || 0, 0, themeOf(s.theme).palettes.length - 1);
     if (!Array.isArray(s.colors) || s.colors.length !== 12) s.colors = null;
   }
 
   // ───────────────────────── 저장소 ─────────────────────────
-  const data = { rooms: new Map(), presets: new Map(), fonts: new Map() };
+  const data = { rooms: new Map(), presets: new Map(), fonts: new Map(), themes: new Map() };
   let S, database, openingDatabase, storageChannel;
   const activePreset = (room = roomId()) => data.presets.get(data.rooms.get(room)?.presetId);
 
@@ -9092,11 +9302,11 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
   let MODE = 'dark';
 
   // ───────────────────────── 색상·변수 계산 ─────────────────────────
-  function paletteOf(s) { return THEME_BY_ID[s.theme].palettes[s.palette] || THEME_BY_ID[s.theme].palettes[0]; }
+  function paletteOf(s) { const t = themeOf(s.theme); return t.palettes[s.palette] || t.palettes[0]; }
   function colorsOf(s, mode) {
     if (!s.autoColors) return s.colors || paletteOf(s).dark || DEFAULT_COLORS;
     const p = paletteOf(s);
-    const useLight = mode === 'light' && p.light && (s.palette > 0 || LIGHT_BASE_PALETTE_THEMES.has(s.theme));
+    const useLight = mode === 'light' && p.light && (s.palette > 0 || LIGHT_BASE_PALETTE_THEMES.has(s.theme) || isCustomTheme(s.theme));
     return (useLight ? p.light : p.dark) || DEFAULT_COLORS;
   }
   function rgb(hex, fb) {
@@ -9300,6 +9510,7 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
       html.classList.remove('ctk-bg-image-active');
       if (appliedTheme) {
         setStyle('ctk-theme', '');
+        setStyle('ctk-custom-theme', '');
         setStyle('ctk-nyang', '');
         for (const k of Object.keys(stateAttrs(DEFAULTS, MODE))) html.removeAttribute('data-ctk-' + k);
         for (const k of Object.keys(computeVars(DEFAULTS, MODE))) html.style.removeProperty(k);
@@ -9323,6 +9534,7 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
       syncLayout();
       appliedTheme = S.theme;
     }
+    setStyle('ctk-custom-theme', data.themes.get(S.theme)?.css || '');
     setStyle('ctk-nyang', S.theme === 'nyang' ? NYANG_CSS[NYANG_COATS[S.palette] || 'milk'] : '');
     setAttrs(html, 'data-ctk-', stateAttrs(S, MODE));
     applyVars(html, S, MODE);
@@ -9960,6 +10172,7 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
     panel = null;
     syncFonts();
     setStyle('ctk-preview', '');
+    setStyle('ctk-preview-custom', '');
     setStyle('ctk-preview-nyang', '');
     pvCoat = '';
     previewQuotes?.reset();
@@ -9969,7 +10182,7 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
   function onKey(e) {
     if (e.key !== 'Escape') return;
     e.stopPropagation();
-    if (pop) closePop(true);
+    if (pop) { if (!editorChanged()) closePop(true); }
     else if (!closePresetList(true)) closePanel();
   }
   function closePresetList(focus = false) {
@@ -9994,6 +10207,8 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
     plus: svg('<path d="M12 5v14M5 12h14"/>'),
     trash: svg('<path d="M4 7h16M9 7V5h6v2M6.5 7l1 12h9l1-12"/>'),
     pencil: svg('<path d="M14.5 5.5l4 4L9 19H5v-4z"/>'),
+    edit: svg('<path d="M14.5 5.5l4 4L9 19H5v-4z"/>', 12),
+    help: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.1-2.4 3.7M12 17.2h.01"/>', 15),
     check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 12),
     chevron: svg('<path d="m6 9 6 6 6-6"/>', 14),
   };
@@ -10074,7 +10289,8 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
 
   function renderPanel(keepScroll = true) {
     if (!panel) return;
-    closePop();
+    const editor = pop?.dataset.kind === 'theme-edit' ? pop : null; // 작성 중인 CSS를 잃지 않게 유지
+    if (!editor) closePop();
     panel.dataset.mode = MODE;
     const old = panel.querySelector('.ctk-body');
     const scroll = keepScroll && old ? old.scrollTop : 0;
@@ -10089,6 +10305,7 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
       <div class="ctk-body">${S ? ({ theme: themeTab, bg: bgTab, text: textTab, color: colorTab })[tab]()
         : `<p class="ctk-empty">${roomId() ? '프리셋을 선택하면 테마를 설정할 수 있습니다.' : '채팅방에서 프리셋을 선택할 수 있습니다.'}</p>`}</div>`;
     panel.querySelector('.ctk-body').scrollTop = scroll;
+    if (editor) panel.appendChild(editor);
     syncFonts();
     mountMinis();
     if (S && tab === 'bg' && !gallery && !galleryFailed) loadGallery();
@@ -10096,7 +10313,7 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
 
   // ── 테마
   function paletteStrip() {
-    const t = THEME_BY_ID[S.theme];
+    const t = themeOf(S.theme);
     const send = SEND_SHAPE_THEMES.has(S.theme)
       ? `<span class="ctk-send" title="전송 버튼을 테마 모양으로 바꿉니다"><span>전송 버튼</span>${toggle('sendShape', S.sendShape, '전송 버튼을 테마 모양으로')}</span>` : '';
     return `<div class="ctk-pstrip" data-pstrip>
@@ -10107,9 +10324,17 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
       </div>
     </div>`;
   }
+  const themeCard = x => `<button type="button" class="ctk-card" role="radio" aria-checked="${x.id === S.theme}" data-theme="${x.id}" title="${esc(x.desc)}"><span class="ctk-mini" data-mini="${x.id}"></span><b>${esc(x.label)}</b></button>`;
+  function customCards() {
+    const add = `<button type="button" class="ctk-card" data-act="theme-edit" data-id="" title="내 테마 만들기" aria-label="내 테마 만들기"><span class="ctk-mini add">${icon.plus}</span><b>만들기</b></button>`;
+    return add + [...data.themes.values()].map(r => `<div class="ctk-cwrap">${themeCard(themeOf(r.id))}
+      <button type="button" class="ctk-card-act" data-act="theme-edit" data-id="${esc(r.id)}" title="테마 수정" aria-label="${esc(r.name)} 수정">${icon.edit}</button>
+      <button type="button" class="ctk-card-act" data-act="theme-delete" data-id="${esc(r.id)}" title="테마 삭제" aria-label="${esc(r.name)} 삭제">${icon.x}</button>
+    </div>`).join('');
+  }
   function themeList() {
     return CATEGORIES.filter(([c]) => themeCat === 'all' || themeCat === c).map(([c, label]) => `<div class="ctk-cat"><h4>${esc(label)}</h4>
-      <div class="ctk-cards" role="radiogroup" aria-label="${esc(label)}">${THEMES.filter(x => x.cat === c).map(x => `<button type="button" class="ctk-card" role="radio" aria-checked="${x.id === S.theme}" data-theme="${x.id}" title="${esc(x.desc)}"><span class="ctk-mini" data-mini="${x.id}"></span><b>${esc(x.label)}</b></button>`).join('')}</div></div>`).join('');
+      <div class="ctk-cards" role="radiogroup" aria-label="${esc(label)}">${c === 'custom' ? customCards() : THEMES.filter(x => x.cat === c).map(themeCard).join('')}</div></div>`).join('');
   }
   function themeTab() {
     const cats = [['all', '전체'], ...CATEGORIES];
@@ -10234,8 +10459,25 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
   function ensurePreviewCss() {
     pvCss ||= scopeCss(CSS_PARTS.map(p => p[1]).join('\n'));
     if (!document.getElementById('ctk-preview')) setStyle('ctk-preview', pvCss);
+    setStyle('ctk-preview-custom', customPreviewCss());
     const coat = NYANG_COATS[S.theme === 'nyang' ? S.palette : 0] || 'milk';
     if (coat !== pvCoat) { pvCoat = coat; setStyle('ctk-preview-nyang', scopeCss(NYANG_CSS[coat])); }
+  }
+
+  // 내 테마 CSS는 테마 속성 없이 써도 되므로, 미리보기에서는 그 테마 카드 안으로 중첩해 가둔다.
+  // @keyframes처럼 중첩할 수 없는 규칙은 밖에 둔다.
+  const customPreviews = new WeakMap(); // 저장 레코드 → 미리보기 CSS
+  function customPreviewCss() {
+    return [...data.themes.values()].map(record => {
+      let css = customPreviews.get(record);
+      if (css == null) {
+        const inner = [], outer = [];
+        for (const rule of cssRules(record.css)) (rule instanceof CSSStyleRule || rule instanceof CSSGroupingRule ? inner : outer).push(rule.cssText);
+        css = scopeCss(outer.join('\n')) + `\n[data-mini="${record.id}"]{\n${scopeCss(inner.join('\n'))}\n}`;
+        customPreviews.set(record, css);
+      }
+      return css;
+    }).join('\n');
   }
 
   const SCENE_W = 210;
@@ -10303,6 +10545,8 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
     const rooms = kind === 'delete' ? roomCounts().get(id) || 0 : 0;
     const imgUsers = kind === 'image-delete' ? [...data.presets.values()].filter(p => p.settings.bg.imageId === id).length : 0;
     const fontUsers = kind === 'font-delete' ? [...data.presets.values()].filter(p => p.settings.font.id === id).length : 0;
+    const theme = data.themes.get(id);
+    const themeUsers = kind === 'theme-delete' ? [...data.presets.values()].filter(p => p.settings.theme === id).length : 0;
     const body = {
       add: `<label><span>${S ? '새 프리셋 (지금 설정 복사)' : '새 프리셋 이름'}</span><input class="ctk-input" data-pop-name maxlength="40" value="${esc(`프리셋 ${data.presets.size + 1}`)}"></label>`,
       rename: `<label><span>프리셋 이름</span><input class="ctk-input" data-pop-name maxlength="40" value="${esc(preset?.name)}"></label>`,
@@ -10311,24 +10555,38 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
       'font-add': `<label><span>폰트명</span><input class="ctk-input" data-pop-name maxlength="40"></label>
           <label><span>웹폰트 (@font-face, CSS 또는 폰트 파일 주소)</span><textarea class="ctk-input" rows="3" spellcheck="false" data-pop-source></textarea></label>`,
       'font-delete': `<p>'${esc(font?.name)}' 웹폰트를 삭제할까요?${fontUsers ? ` 프리셋 ${fontUsers}개에서 사용 중입니다. 삭제하면 해당 프리셋에서 적용이 해제됩니다.` : ''}</p>`,
+      'theme-edit': `<label><span>테마 이름</span><input class="ctk-input" data-pop-name maxlength="40" value="${esc(theme?.name ?? `내 테마 ${data.themes.size + 1}`)}"></label>
+          <div class="ctk-pop-css">
+            <div class="ctk-pop-lbl"><span>CSS</span><button type="button" class="ctk-icon xs" data-act="theme-guide" aria-expanded="false" title="제작 가이드" aria-label="제작 가이드">${icon.help}</button></div>
+            <div class="ctk-guide" hidden><textarea class="ctk-input" rows="8" readonly spellcheck="false" aria-label="제작 가이드">${esc(THEME_GUIDE)}</textarea><button type="button" class="ctk-btn" data-act="guide-copy">가이드 복사</button></div>
+            <textarea class="ctk-input" spellcheck="false" data-pop-source aria-label="CSS">${esc(theme?.css ?? '')}</textarea>
+          </div>`,
+      'theme-delete': `<p>'${esc(theme?.name)}' 테마를 삭제할까요?${themeUsers ? ` 프리셋 ${themeUsers}개에서 사용 중입니다. 삭제하면 해당 프리셋은 ${esc(THEME_BY_ID[DEFAULTS.theme].label)} 테마로 바뀝니다.` : ''}</p>`,
     }[kind];
-    const ok = { add: '만들기', rename: '변경', 'font-add': '등록' }[kind] || '삭제';
+    const ok = { add: '만들기', rename: '변경', 'font-add': '등록', 'theme-edit': id ? '저장' : '만들기' }[kind] || '삭제';
     pop = document.createElement('div');
     popAnchor = anchor;
-    pop.className = 'ctk-pop';
+    pop.className = kind === 'theme-edit' ? 'ctk-pop full' : 'ctk-pop';
     pop.setAttribute('role', 'dialog');
     pop.dataset.kind = kind;
     pop.dataset.id = id || '';
     pop.innerHTML = body + `<div class="ctk-pop-acts"><button type="button" class="ctk-btn" data-act="pop-cancel">취소</button><button type="button" class="ctk-btn ${kind.endsWith('delete') ? 'danger' : 'solid'}" data-act="pop-ok">${ok}</button></div>`;
     panel.appendChild(pop);
-    const pr = panel.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
-    const w = pop.offsetWidth, h = pop.offsetHeight;
-    let top = ar.bottom - pr.top + 6;
-    if (top + h > pr.height - 8) top = Math.max(8, ar.top - pr.top - h - 6);
-    pop.style.left = clamp(ar.right - pr.left - w, 8, pr.width - w - 8) + 'px';
-    pop.style.top = top + 'px';
+    if (kind !== 'theme-edit') { // 편집 창은 설정창 전체를 덮는다
+      const pr = panel.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
+      const w = pop.offsetWidth, h = pop.offsetHeight;
+      let top = ar.bottom - pr.top + 6;
+      if (top + h > pr.height - 8) top = Math.max(8, ar.top - pr.top - h - 6);
+      pop.style.left = clamp(ar.right - pr.left - w, 8, pr.width - w - 8) + 'px';
+      pop.style.top = top + 'px';
+    }
     const input = pop.querySelector('input');
     if (input) { input.focus(); input.select(); } else pop.querySelector('[data-act="pop-cancel"]').focus();
+  }
+  // 테마 편집 창에서 CSS를 고쳤는지. 고쳤다면 Esc로 닫지 않는다.
+  function editorChanged() {
+    return pop?.dataset.kind === 'theme-edit'
+      && pop.querySelector('[data-pop-source]').value.trim() !== (data.themes.get(pop.dataset.id)?.css ?? '');
   }
   function closePop(focus = false) {
     pop?.remove();
@@ -10349,9 +10607,15 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
         return;
       }
     }
-    const owner = panel;
+    if (kind === 'theme-edit') {
+      const missing = !name ? ['[data-pop-name]', '테마 이름을 입력해 주세요.'] : !source ? ['[data-pop-source]', '테마 CSS를 입력해 주세요.'] : null;
+      const error = missing?.[1] || readPalette(source).error;
+      if (error) { toast(error); pop.querySelector(missing?.[0] || '[data-pop-source]').focus(); return; }
+    }
+    const owner = panel, editor = kind === 'theme-edit' ? pop : null;
     const room = roomId(), activeId = activePreset(room)?.id;
-    closePop();
+    // 편집 창은 저장에 성공했을 때만 닫는다.
+    if (editor) editor.querySelector('[data-act="pop-ok"]').disabled = true; else closePop();
     const saved = await commit(async (store, put, remove) => {
       if (kind === 'add') {
         const current = activeId ? await getRecord(store, 'presets', activeId) : null;
@@ -10368,6 +10632,24 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
         }
       } else if (kind === 'font-add') {
         put({ kind: 'fonts', id: uid(), name, source });
+      } else if (kind === 'theme-edit') {
+        const themeId = id || 'u-' + uid();
+        put({ kind: 'themes', id: themeId, name, css: source });
+        // 새로 만든 테마는 바로 지금 프리셋에 적용한다.
+        const preset = !id && activeId ? await getRecord(store, 'presets', activeId) : null;
+        if (preset) {
+          preset.settings.theme = themeId;
+          preset.settings.palette = 0;
+          put(preset);
+        }
+      } else if (kind === 'theme-delete') {
+        remove('themes', id);
+        for (const preset of await listRecords(store, 'presets')) {
+          if (preset.settings.theme !== id) continue;
+          preset.settings.theme = DEFAULTS.theme;
+          preset.settings.palette = 0;
+          put(preset);
+        }
       } else {
         const isFont = kind === 'font-delete';
         const field = isFont ? 'font.id' : 'bg.imageId';
@@ -10379,6 +10661,10 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
         }
       }
     }, kind === 'add');
+    if (editor) {
+      if (!saved) { editor.querySelector('[data-act="pop-ok"]').disabled = false; return; }
+      if (pop === editor) closePop();
+    }
     if (!saved) return;
     refreshPreset();
     if (owner === panel && room === roomId() && (kind === 'rename' || kind === 'delete')) {
@@ -10452,6 +10738,19 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
       case 'font-add': openPop(b, 'font-add'); break;
       case 'font-pick': update(s => { s.font.id = s.font.id === d.id ? null : d.id; }); break;
       case 'font-delete': openPop(b, 'font-delete', d.id); break;
+      case 'theme-edit': openPop(b, 'theme-edit', d.id); break;
+      case 'theme-delete': openPop(b, 'theme-delete', d.id); break;
+      case 'theme-guide': {
+        const open = b.getAttribute('aria-expanded') !== 'true';
+        b.setAttribute('aria-expanded', String(open));
+        pop.querySelector('.ctk-guide').hidden = !open;
+        break;
+      }
+      case 'guide-copy':
+        navigator.clipboard.writeText(THEME_GUIDE).then(
+          () => toast('제작 가이드를 복사했습니다. AI에게 붙여넣고 원하는 분위기를 함께 알려 주세요.'),
+          () => toast('클립보드에 복사하지 못했습니다. 가이드 글을 직접 선택해 복사해 주세요.'));
+        break;
       case 'pop-ok': popOk(); break;
       case 'pop-cancel': closePop(true); break;
     }
@@ -10679,6 +10978,22 @@ textarea.ctk-input{resize:vertical;font-family:ui-monospace,Menlo,Consolas,monos
 .ctk-pop label>span{display:block;margin-bottom:6px;font-size:12px;font-weight:600;color:var(--ink2)}
 .ctk-pop p{font-size:13px}
 .ctk-pop-acts{display:flex;justify-content:flex-end;gap:6px;margin-top:10px}
+.ctk-pop.full{inset:8px;width:auto;display:flex;flex-direction:column}
+.ctk-pop-css{flex:1;min-height:0;display:flex;flex-direction:column;margin-top:8px}
+.ctk-pop-lbl{display:flex;align-items:center;gap:2px;margin-bottom:4px;font-size:12px;font-weight:600;color:var(--ink2)}
+.ctk-pop-css>textarea.ctk-input{flex:1;min-height:120px;resize:none}
+.ctk-guide{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.ctk-guide[hidden]{display:none}
+.ctk-guide textarea.ctk-input{height:180px;resize:none}
+.ctk-guide .ctk-btn{align-self:flex-end}
+.ctk-cwrap{position:relative;display:grid;min-width:0}
+.ctk-card-act{position:absolute;top:9px;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:rgba(0,0,0,.55);color:#fff}
+.ctk-card-act[data-act="theme-edit"]{right:33px}
+.ctk-card-act[data-act="theme-edit"]:hover{background:rgba(0,0,0,.8)}
+.ctk-card-act[data-act="theme-delete"]{right:9px}
+.ctk-card-act[data-act="theme-delete"]:hover{background:var(--danger)}
+#ctk-panel .ctk-mini.add{display:grid;place-items:center;background:none;border:1px dashed var(--track);color:var(--ink2)}
+.ctk-card:hover .ctk-mini.add{color:var(--ink)}
 @media (max-width:640px){
   #ctk-panel{top:auto;left:0;right:0;bottom:0;width:100%;height:82vh;border-radius:16px 16px 0 0}
   .ctk-hl{grid-template-columns:82px minmax(0,1fr) auto auto;gap:8px}
