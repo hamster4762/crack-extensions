@@ -2,7 +2,7 @@
 // @name         Crack Theme Kit (배경·테마)
 // @namespace    crack-theme-kit
 // @description  크랙 채팅 화면에 배경 이미지와 테마를 적용합니다. 채팅방마다 사용할 프리셋을 선택할 수 있습니다. (version 관리방식: 데이터스키마변경.크랙UI변경.기능추가및수정.버그수정)
-// @version      1.0.1.0
+// @version      1.0.1.1
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
@@ -9583,7 +9583,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
   // 받은 ETag로 조건부 PUT한다. 기준이 없는 경로는 새 기록이므로 비어 있을 때만 만든다(null_etag).
   async function fbWrite({ kind, id, record }) {
     const key = `${kind}/${id}`;
-    const value = !record ? null : kind === 'images' ? record.url : toRemote(record);
+    const value = !record ? null : kind === 'images' ? JSON.stringify(record.url) : toRemote(record); // 문자열 값도 JSON으로 보내야 한다
     const headers = { 'Content-Type': 'application/json', 'X-Firebase-ETag': 'true' };
     if (record || !IMMUTABLE_KINDS.has(kind)) headers['if-match'] = etags.get(key) || 'null_etag';
     let r = await fbRequest('PUT', await fbUrl(key), value, headers);
