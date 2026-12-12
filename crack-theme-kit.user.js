@@ -9392,15 +9392,13 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     const s = GM_getValue(FB_SESSION, null);
     return s && fbConfig && s.databaseURL === fbConfig.databaseURL ? s : null;
   }
+  // SDK 설정 코드(const firebaseConfig = { apiKey: "…", … };)를 그대로 붙여넣어도, JSON이어도 두 값만 읽는다.
   function parseFbConfig(text) {
-    let input;
-    try { input = JSON.parse(text); } catch (_) {
-      throw new Error('firebaseConfig를 JSON 형식으로 입력해 주세요. 키와 문자열은 큰따옴표로 감싸고 마지막 쉼표는 지웁니다.');
-    }
-    const apiKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : '';
-    if (!apiKey) throw new Error('firebaseConfig에 apiKey가 없습니다.');
+    const field = key => new RegExp(`["']?\\b${key}["']?\\s*:\\s*(["'\`])(.*?)\\1`).exec(text)?.[2].trim() || '';
+    const apiKey = field('apiKey');
+    if (!apiKey) throw new Error('firebaseConfig에 apiKey가 없습니다. Firebase 콘솔의 SDK 설정 및 구성에서 firebaseConfig 코드를 복사해 붙여넣어 주세요.');
     let url = null;
-    try { url = new URL(input.databaseURL); } catch (_) { /* 아래에서 안내 */ }
+    try { url = new URL(field('databaseURL')); } catch (_) { /* 아래에서 안내 */ }
     if (!url) throw new Error('firebaseConfig에 databaseURL이 없습니다. Realtime Database 데이터 탭 위쪽의 주소를 넣어 주세요.');
     if (url.protocol !== 'https:' || !/^[a-z0-9.-]+\.(firebaseio\.com|firebasedatabase\.app)$/i.test(url.hostname)
       || (url.pathname !== '/' && url.pathname !== '') || url.search || url.hash) {
@@ -11060,7 +11058,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
 
   // ── 저장소 (이 브라우저 / Firebase)
   const FB_GUIDE = `<ol class="ctk-steps">
-    <li><b>1. 프로젝트 만들기</b><br><a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">Firebase 콘솔</a>에서 프로젝트를 만들고 <b>웹 앱 추가(&lt;/&gt;)</b>로 앱을 등록합니다. 표시되는 <code>firebaseConfig</code>의 { … }를 JSON으로 붙여넣습니다(키·문자열은 큰따옴표, 마지막 쉼표 없음). <code>apiKey</code>와 <code>databaseURL</code>만 저장합니다.</li>
+    <li><b>1. 프로젝트 만들기</b><br><a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">Firebase 콘솔</a>에서 프로젝트를 만들고 <b>웹 앱 추가(&lt;/&gt;)</b>로 앱을 등록합니다. 표시되는 <code>const firebaseConfig = { … };</code> 코드를 그대로 복사해 붙여넣습니다. <code>apiKey</code>와 <code>databaseURL</code>만 저장합니다.</li>
     <li><b>2. 데이터베이스 만들기</b><br>Realtime Database에서 <b>잠금 모드</b>로 데이터베이스를 만듭니다. config에 <code>databaseURL</code>이 없으면 데이터 탭 위쪽 주소를 넣습니다.</li>
     <li><b>3. 사용자 등록</b><br>Authentication → 로그인 방법에서 <b>이메일/비밀번호</b>를 켜고, 사용자 탭에서 이 확장 전용 이메일·비밀번호를 추가합니다. 메일함이 없는 주소(예: theme@example.invalid)도 됩니다.</li>
     <li><b>4. 연결</b><br>이메일·비밀번호를 넣고 <b>연결</b>을 누릅니다. 처음에는 보안규칙이 없어 읽기가 거절될 수 있습니다.</li>
@@ -11088,7 +11086,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
       <div class="ctk-guide ctk-fb-guide" data-fb-guide hidden>${FB_GUIDE}</div>
       <div class="ctk-guide" data-fb-rules hidden><textarea class="ctk-input" readonly spellcheck="false" aria-label="보안규칙" placeholder="이메일·비밀번호로 연결을 한 번 시도하면 그 계정의 UID가 들어간 규칙이 만들어집니다."></textarea>
         <button type="button" class="ctk-btn" data-act="rules-copy">규칙 복사</button></div>
-      <textarea class="ctk-input ctk-fb-config" data-fb-config spellcheck="false" aria-label="firebaseConfig" placeholder='{"apiKey": "…", "databaseURL": "https://…"}' ${lock}>${esc(fbConfig ? JSON.stringify(fbConfig, null, 2) : '')}</textarea>
+      <textarea class="ctk-input ctk-fb-config" data-fb-config spellcheck="false" aria-label="firebaseConfig" placeholder='const firebaseConfig = { apiKey: "…", databaseURL: "https://…", … };' ${lock}>${esc(fbConfig ? JSON.stringify(fbConfig, null, 2) : '')}</textarea>
       <label><span>이메일</span><input class="ctk-input" type="email" data-fb-email autocomplete="username" value="${esc(fbSession?.email || '')}" ${lock}></label>
       <label><span>비밀번호</span><input class="ctk-input" type="password" data-fb-password autocomplete="current-password" ${lock}></label>
       <div class="ctk-pop-acts"><button type="button" class="ctk-btn" data-act="pop-cancel">닫기</button>${on
