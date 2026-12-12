@@ -5,7 +5,13 @@
 // @version      1.0.0.1
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      identitytoolkit.googleapis.com
+// @connect      securetoken.googleapis.com
+// @connect      firebaseio.com
+// @connect      firebasedatabase.app
 // @updateURL    https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-theme-kit.user.js
 // @downloadURL  https://github.com/hamster4762/crack-extensions/raw/refs/heads/main/crack-theme-kit.user.js
 // ==/UserScript==
@@ -50,7 +56,12 @@
  *    │     │  ├─ zoom: number
  *    │     │  ├─ uiOpacity: number
  *    │     │  ├─ novelShade: boolean
- *    │     │  └─ novelShadeStrength: number
+ *    │     │  ├─ novelShadeStrength: number
+ *    │     │  └─ mobile                    // 화면 폭 768px 미만에서 쓰는 배경. 위 imageId~zoom은 PC
+ *    │     │     ├─ imageId: string | null
+ *    │     │     ├─ blur: number
+ *    │     │     ├─ dim: number
+ *    │     │     └─ zoom: number
  *    │     └─ sendShape: boolean
  *    ├─ ['images', 이미지 ID]
  *    │  └─ blob: Blob
@@ -60,6 +71,15 @@
  *    └─ ['themes', 내 테마 ID]          // 'u-'로 시작
  *       ├─ name: string
  *       └─ css: string                  // 색 조합은 CSS의 PALETTE_VARS 선언에서 읽는다
+ *
+ * 다른 기록을 가리키는 ID(방의 presetId, 프리셋의 theme·font.id·imageId)는 지울 때 따라 고치지 않는다.
+ * 대상이 없으면 읽을 때 미설정·기본값으로 다룬다.
+ *
+ * Firebase Realtime Database (연결했을 때 위 기록을 대신한다)
+ * /crack-theme-kit/v1/{rooms|presets|fonts|themes}/{ID} → 위 기록에서 kind·id를 뺀 값
+ * /crack-theme-kit/v1/images/{ID} → data URL 문자열. 이미지 ID는 등록할 때마다 새로 만들고 내용은 바뀌지 않는다.
+ * 이때 IndexedDB의 images는 이미지 캐시로만 쓴다.
+ * Tampermonkey 저장소: firebase-config { apiKey, databaseURL }, firebase-session { uid, email, idToken, refreshToken, expiresAt, databaseURL }
  */
 
 (function () {
@@ -173,6 +193,10 @@ html.ctk-bg-active [data-ctk-input-host]{
         background-color: transparent !important;
         background-image: none !important;
         padding-bottom: var(--ctk-input-bottom, 16px) !important;
+      }
+html.ctk-bg-active [data-ctk-input-scroll] div[class*="bg-bg_screen"]:has([data-ctk-input-box]){
+        background-color: transparent !important;
+        background-image: none !important;
       }`],
     ["borderless,candy,glass,pixel,sticker", `html.ctk-bg-active:is(
         [data-ctk-ui-style="borderless"],
@@ -8927,7 +8951,8 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
     hl: { dialogue: true, thought: true, italic: true, strong: true, code: true, markdown: true },
     text: { scale: 1, codeScale: 1, weight: 400, lineHeight: 1.65, letterSpacing: 0, paragraph: 0.7, shadow: false },
     font: { id: null, input: false, site: false },
-    bg: { imageId: null, blur: 6, dim: 0.34, zoom: 1, uiOpacity: 0.86, novelShade: false, novelShadeStrength: 0.45 },
+    bg: { imageId: null, blur: 6, dim: 0.34, zoom: 1, uiOpacity: 0.86, novelShade: false, novelShadeStrength: 0.45,
+      mobile: { imageId: null, blur: 6, dim: 0.34, zoom: 1 } },
     sendShape: false,
   };
 
@@ -8938,6 +8963,11 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
       ['bg.blur', '흐림', 0, 22, 1, v => v + 'px'],
       ['bg.dim', '어둡게', 0, 0.78, 0.01, pct],
       ['bg.zoom', '확대', 0.86, 1.28, 0.01, pct],
+    ],
+    bgMobile: [
+      ['bg.mobile.blur', '흐림', 0, 22, 1, v => v + 'px'],
+      ['bg.mobile.dim', '어둡게', 0, 0.78, 0.01, pct],
+      ['bg.mobile.zoom', '확대', 0.86, 1.28, 0.01, pct],
     ],
     bgUi: [['bg.uiOpacity', 'UI 불투명도', 0.18, 1, 0.01, pct]],
     novel: [['bg.novelShadeStrength', '음영 강도', 0.05, 0.85, 0.01, pct]],
@@ -8996,160 +9026,171 @@ html[data-ctk-ui-style="nyang"][data-ctk-theme="light"]{--ny-body:#f4f2ee;--ny-l
   const THEME_GUIDE = `# 크랙 테마 킷 · 내 테마 제작 지침
 
 ## 역할
-너는 웹소설·롤플레이 채팅 화면을 꾸미는 UI 디자이너다. 사용자가 말한 분위기를 하나의 모티프(예: 달과 별, 레이스, 회로, 압화, 고서의 장식선)로 정하고, 그 모티프를 SVG로 그려 화면 곳곳에 일관되게 새긴 테마 CSS를 만든다.
+너는 롤플레이 채팅 화면을 꾸미는 UI 아트 디렉터다. 웹소설·롤플레이 채팅 화면 '크랙'에 입힐, 한눈에 장르가 보이는 개성 강한 테마 CSS를 만든다. 무난함보다 콘셉트의 밀도가 중요하다.
 
-## 출력
-1. 콘셉트 3줄: 모티프 · 재질(유리/종이/천/금속 등) · 포인트 색
-2. css 코드 블록 하나 (테마 전체)
-분위기를 듣지 못했다면 먼저 한 번 묻는다.
+## 입력과 출력
+- 지금까지의 대화(캐릭터, 세계관, 분위기, 사용자가 좋아하는 것)에서 모티프를 뽑아 자유롭게 창작한다. 단서가 없으면 아래 레퍼런스 중 하나를 골라 비틀어 만든다.
+- 출력: 콘셉트 3줄(모티프 · 재질 · 색) → css 코드 블록 하나(테마 전체).
 
-## 작성 규칙
-- 모든 선택자는 html.ctk-bg-active[data-ctk-ui-style] 로 시작한다. 이 접두어가 기본 스타일과 같은 우선순위를 만든다.
-- 다크·라이트 두 모드를 모두 만든다. 라이트 값은 [data-ctk-theme="light"] 를 덧붙인 규칙에 쓴다.
+## 기술 규칙
+- 모든 선택자는 html.ctk-bg-active[data-ctk-ui-style] 로 시작한다(이하 P). 기본 스타일과 같은 우선순위를 만드는 접두어다.
+- 다크·라이트 두 모드를 만든다. 라이트 값은 [data-ctk-theme="light"] 를 덧붙인 규칙에 쓴다.
 - 선언에는 !important 를 붙인다. 색 조합 블록의 12개 변수만 예외다.
-- SVG는 테마 전용 변수에 담아 재사용한다: --my-이름: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' …>…</svg>")
-  속성은 작은따옴표, 색의 # 은 %23 으로 쓴다.
-- 한 가지 모양을 두 모드에서 다른 색으로 쓰려면 mask 를 쓴다: background: var(--my-accent); -webkit-mask: var(--my-shape) center/contain no-repeat; mask: var(--my-shape) center/contain no-repeat;
-- 표면 배경의 알파에는 --ctk-theme-surface-alpha(사용자의 UI 불투명도, 0.18~1)를 곱한다. 배경 이미지가 비쳐 보이게 하는 값이다.
-- 말풍선 장식(::before/::after)은 말풍선에 position:relative; isolation:isolate; overflow:visible 을 주고, 본문(.wrtn-markdown)에 position:relative; z-index:1 을 줘서 글자 아래에 깔리게 한다. 장식은 테두리 근처(안쪽 10px 이내 또는 테두리 바깥)에 둔다.
+- SVG는 테마 변수에 담는다: --my-x: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' …>…</svg>") (속성은 작은따옴표, # 은 %23)
+- 한 모양을 모드별 다른 색으로 쓰려면 mask: background: var(--my-accent); -webkit-mask: var(--my-x) center/contain no-repeat; mask: var(--my-x) center/contain no-repeat;
+- 표면 배경 알파에는 --ctk-theme-surface-alpha(사용자의 UI 불투명도 0.18~1)를 곱한다.
+- 말풍선 장식은 말풍선에 position:relative; isolation:isolate; overflow:visible, 본문 .wrtn-markdown 에 position:relative; z-index:1 을 주고 ::before/::after(pointer-events:none)로 얹는다.
+- 본문·대사·강조 글자색과 형광펜은 색 조합 블록으로 정한다. 글자 요소(p, span, em, strong, [data-ctk-quote])에는 스타일을 주지 않는다.
 
-## 꾸밀 곳과 선택자
-(P = html.ctk-bg-active[data-ctk-ui-style])
-- 말풍선 ........ P [data-ctk-bubble="chat"]  ::before ::after 로 모서리 장식·배지
-- 입력창 ........ P main [data-ctk-input-box]
-- 추천 답변 ..... P main [data-ctk-suggestion-button]
-- 수정 중 말풍선 P main [data-ctk-edit-bubble]
-- 코드블록 ...... P[data-ctk-code-bg="on"] main [data-ctk-codeblock] / [data-ctk-codeblock-head] / [data-ctk-codeblock-body]
-- 제목·목록·인용·구분선: P[data-ctk-markdown-decor="on"] main [data-ctk-message-group] .wrtn-markdown 뒤에 h1~h3, ul>li, blockquote, hr
-  (제목 앞 기호는 ::before, 구분선 hr 은 SVG 배경, 목록 기호는 --ctk-md-list-marker 문자열)
-- 소설형 메시지 사이 구분선: P 에 --ctk-novel-sep-bg(배경 값), --ctk-novel-sep-box-height(높이) 변수로 지정
-- 마크다운 장식 색: P[data-ctk-markdown-decor="on"] 에 --ctk-md-accent, --ctk-md-accent-soft, --ctk-md-line, --ctk-md-quote-line, --ctk-md-code-bg, --ctk-md-code-text
-본문 글자(p, span, em, strong)와 대사 강조는 아래 색 조합으로 칠해지므로 색 조합 블록에서만 정한다.
+## 꾸밀 곳
+- 말풍선: P [data-ctk-bubble="chat"] (+ ::before ::after)
+- 입력창: P main [data-ctk-input-box] (+ ::before ::after)
+- 추천 답변: P main [data-ctk-suggestion-button]
+- 수정 중 말풍선: P main [data-ctk-edit-bubble]
+- 코드블록: P[data-ctk-code-bg="on"] main [data-ctk-codeblock] / [data-ctk-codeblock-head] / [data-ctk-codeblock-body]
+- 마크다운: P[data-ctk-markdown-decor="on"] main [data-ctk-message-group] .wrtn-markdown 뒤에 h1~h3(::before), ul>li, blockquote, hr, table
+- 마크다운 장식 색: P[data-ctk-markdown-decor="on"] { --ctk-md-accent, --ctk-md-accent-soft, --ctk-md-line, --ctk-md-quote-line, --ctk-md-code-bg, --ctk-md-code-text, --ctk-md-list-marker(문자열), --ctk-md-heading-prefix(문자열) }
+- 소설형 메시지 사이 구분선: P { --ctk-novel-sep-bg(background 값), --ctk-novel-sep-box-height }
+
+## 표현 기법
+- 프레임: 다중 border·outline(dashed 스티치, outline-offset 음수), border-image(SVG 9-slice), 컷 코너 clip-path(바깥 장식은 잘린다), 베벨(inset box-shadow)
+- 패턴: repeating-linear-gradient(줄무늬·스캔라인·체크), radial-gradient 도트, SVG 타일(repeat / repeat-x 레이스·체인·필름 구멍)
+- 빛·재질: conic/linear 그라디언트 홀로그램, 다중 box-shadow 네온 글로우, 노이즈 SVG(feTurbulence) 종이·필름 질감, 반투명 유리(backdrop-filter)
+- 오브젝트: 리본·날개·왕관·고양이귀·마스코트·스티커·테이프·핀·명찰·말풍선 꼬리 같은 SVG 일러스트를 말풍선 모서리·윗변·바깥에 붙인다
+- 타이포 기호: 제목 앞 SVG 아이콘, 목록 기호 ♡ ✦ ▶ ◆ ☆, 구분선 SVG
+- 움직임: 장식에 @keyframes(반짝임, 깜빡이는 커서, 흐르는 홀로그램). 글자에는 쓰지 않는다
+
+## 스타일 레퍼런스
+- 지뢰계·양산형: 검정×핑크 / 화이트×핑크, 리본·레이스·하트·스티치·반창고
+- 유메카와: 파스텔 그라디언트, 별·구름·유니콘·마법소녀 스틱, 반짝이
+- ADV 노벨게임: 반투명 텍스트박스, 화자 명찰 플레이트, ▼ 넘김 표시, 로그창
+- JRPG 창: 짙은 남색 그라디언트 + 금테 코너, ▶ 커서, 스테이터스 바
+- 소셜게임·가챠 UI: 사선 컷 코너, 등급 별, 홀로그램 테두리, 각진 라벨
+- 사이버·SF HUD: 모서리 브래킷, 스캔라인, 네온, 글리치, 경고 스트라이프
+- 레트로 OS·픽셀: 베벨 창, 타이틀바와 ×버튼, 도트 테두리, 디더링
+- 굿즈: 아크릴 스탠드 투명감, 홀로 스티커, 캔뱃지, 티켓·영수증·택
+- 와풍: 화지 질감, 아사노하·세이가이하 문양, 금박, 오미쿠지·부적
+- 고딕·다크판타지: 장미·가시·십자, 촛불, 스테인드글라스, 은세공 프레임
+- 아이돌·라이브: 펜라이트 그라디언트, 반짝임, 무대 조명, 티켓
 
 ## 색 조합 블록
-이 두 선택자 그대로, 12개 변수 모두 #rrggbb 로 쓴다. 사용자의 '색·강조' 설정과 연결된다.
-P { … }  (다크)    P[data-ctk-theme="light"] { … }  (라이트)
+P { … } (다크) / P[data-ctk-theme="light"] { … } (라이트). 12개 변수 모두 #rrggbb, !important 없이.
 - --ctk-readable-text 본문 / --ctk-muted-text 묘사 / --ctk-strong-text 강조·제목 / --ctk-italic-text 기울임 / --ctk-strong-highlight-text 굵게
-- --ctk-dialogue-text 대사 글자 / --ctk-thought-text 생각 글자
-- --ctk-dialogue-bg, --ctk-thought-bg, --ctk-italic-bg, --ctk-strong-bg: 글자 아래 60%에 20~34% 투명도로 칠하는 형광펜 색(중간 명도)
-- --ctk-code-bg: 코드블록 강조색
-대사·생각 글자는 말풍선 표면 위에서 읽히는 색이다: 다크 모드는 본문처럼 밝게, 라이트 모드는 본문처럼 짙게, 포인트 색을 살짝 섞는다.
+- --ctk-dialogue-text 대사 / --ctk-thought-text 생각
+- --ctk-dialogue-bg, --ctk-thought-bg, --ctk-italic-bg, --ctk-strong-bg: 글자 아래 60%에 20~34% 투명도로 칠하는 형광펜(중간 명도)
+- --ctk-code-bg: 코드블록 강조색 (CSS 에서는 rgba(var(--ctk-code-rgb),.2) 로 쓸 수 있다. 대사·생각도 --ctk-dialogue-rgb, --ctk-thought-rgb)
+대사·생각 글자는 말풍선 표면 위에서 읽힌다: 다크는 본문처럼 밝게, 라이트는 본문처럼 짙게, 포인트 색을 섞어서.
 
-## 디자인 방향
-- 모티프 SVG 3~5개(모서리 장식, 작은 배지, 구분선, 제목 기호 등)를 말풍선·제목·구분선·코드블록·입력창에 반복해 통일감을 만든다.
-- SVG는 가는 선(0.6~1.2px)과 작은 면으로 그리고, 포인트 색에 투명도를 줘서 은은하게 둔다.
-- 색은 중립 표면 + 포인트 1색 + 보조 1색. 다크 모드 표면은 색을 띤 짙은 회색, 글자는 미색.
-- 모서리 반경·선 굵기·그림자를 모든 표면에 같은 규칙으로 쓴다.
-
-## 예시: 달빛 편지
-콘셉트: 초승달과 별 · 남색 유리 · 달빛 금색
+## 예시: 지뢰계 리본 레이스
+콘셉트: 리본·레이스·하트 스티치 · 검정 새틴/흰 레이스 · 블랙×베이비핑크
 
 \`\`\`css
 /* 색 조합 */
 html.ctk-bg-active[data-ctk-ui-style] {
-  --ctk-readable-text: #e3e6ee; --ctk-muted-text: #9ca3b4; --ctk-strong-text: #f5f1e4;
-  --ctk-italic-text: #c5cbe0; --ctk-strong-highlight-text: #f3e6bd;
-  --ctk-dialogue-bg: #cdb878; --ctk-dialogue-text: #f4ebcf;
-  --ctk-thought-bg: #8fa6d6; --ctk-thought-text: #dfe7fa;
-  --ctk-italic-bg: #8f9bbd; --ctk-strong-bg: #cdb878; --ctk-code-bg: #cdb878;
+  --ctk-readable-text: #f3e9ee; --ctk-muted-text: #b7a3ad; --ctk-strong-text: #ffffff;
+  --ctk-italic-text: #e6c6d6; --ctk-strong-highlight-text: #ffd1e6;
+  --ctk-dialogue-bg: #f39bc4; --ctk-dialogue-text: #ffe3f0;
+  --ctk-thought-bg: #b89be0; --ctk-thought-text: #efe4ff;
+  --ctk-italic-bg: #c98aa8; --ctk-strong-bg: #f39bc4; --ctk-code-bg: #f39bc4;
 }
 html.ctk-bg-active[data-ctk-ui-style][data-ctk-theme="light"] {
-  --ctk-readable-text: #2b2f3c; --ctk-muted-text: #6a7082; --ctk-strong-text: #1c2030;
-  --ctk-italic-text: #4b5674; --ctk-strong-highlight-text: #6b5420;
-  --ctk-dialogue-bg: #d8c48a; --ctk-dialogue-text: #6e5418;
-  --ctk-thought-bg: #a9bbe2; --ctk-thought-text: #2f4a80;
-  --ctk-italic-bg: #c0c8dc; --ctk-strong-bg: #dcc88f; --ctk-code-bg: #b39a58;
+  --ctk-readable-text: #3a2630; --ctk-muted-text: #7d6470; --ctk-strong-text: #22131b;
+  --ctk-italic-text: #7a4560; --ctk-strong-highlight-text: #a8285f;
+  --ctk-dialogue-bg: #f39bc4; --ctk-dialogue-text: #a8285f;
+  --ctk-thought-bg: #c6aef0; --ctk-thought-text: #5b3a9a;
+  --ctk-italic-bg: #e7b9cf; --ctk-strong-bg: #f6a8cb; --ctk-code-bg: #d65a96;
 }
 
-/* 테마 변수: 표면·선·모티프 */
+/* 테마 변수 */
 html.ctk-bg-active[data-ctk-ui-style] {
-  --my-accent: #cdb878 !important;
-  --my-line: rgba(205,184,120,.26) !important;
-  --my-surface: rgba(22,26,40,calc(var(--ctk-theme-surface-alpha,.86) * .84)) !important;
-  --my-surface-2: rgba(30,35,54,calc(var(--ctk-theme-surface-alpha,.86) * .84)) !important;
-  --my-shadow: 0 12px 32px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.05) !important;
-  --my-corner: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><g fill='none' stroke='black' stroke-linecap='round'><path d='M3 37V16Q3 3 16 3h21' stroke-width='1'/><path d='M7 30V18Q7 7 18 7h12' stroke-width='.6' opacity='.5'/></g></svg>") !important;
-  --my-moon: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M10.5 2a6 6 0 1 0 3.5 10.6A5 5 0 0 1 10.5 2z'/></svg>") !important;
-  --my-star: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M5 0l1.2 3.8L10 5 6.2 6.2 5 10 3.8 6.2 0 5l3.8-1.2z'/></svg>") !important;
-  --my-divider: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 168 14'><path d='M2 7h62M104 7h62' stroke='%23cdb878' stroke-opacity='.45'/><g fill='%23cdb878'><path d='M84 1.5l1.4 4.1 4.1 1.4-4.1 1.4L84 12.5l-1.4-4.1L78.5 7l4.1-1.4z'/><circle cx='72' cy='7' r='1.2' opacity='.7'/><circle cx='96' cy='7' r='1.2' opacity='.7'/></g></svg>") !important;
-  --ctk-novel-sep-box-height: 14px !important;
-  --ctk-novel-sep-bg: var(--my-divider) center / 168px 14px no-repeat !important;
+  --my-accent: #f39bc4 !important;
+  --my-line: rgba(243,155,196,.38) !important;
+  --my-surface: rgba(22,12,20,calc(var(--ctk-theme-surface-alpha,.86) * .9)) !important;
+  --my-glow: 0 0 0 1px rgba(243,155,196,.12), 0 10px 30px rgba(0,0,0,.4), 0 0 24px rgba(243,155,196,.14) !important;
+  --my-ribbon: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 30'><path d='M24 12C18 2 6 0 4 6s4 14 20 8zM24 12c6-10 18-12 20-6s-4 14-20 8z'/><path d='M21 13l-7 15 5-2 3 3 2-15zM27 13l7 15-5-2-3 3-2-15z'/><rect x='20.5' y='9' width='7' height='8' rx='3'/></svg>") !important;
+  --my-lace: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 8'><path fill-rule='evenodd' d='M0 0h16v2a4 4 0 0 1-8 0 4 4 0 0 1-8 0zM4 3.2a1 1 0 1 0 0 2 1 1 0 1 0 0-2zM12 3.2a1 1 0 1 0 0 2 1 1 0 1 0 0-2z'/></svg>") !important;
+  --my-heart: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 11'><path d='M6 10.5S0 6.6 0 3.2A3.1 3.1 0 0 1 6 2a3.1 3.1 0 0 1 6 1.2C12 6.6 6 10.5 6 10.5z'/></svg>") !important;
+  --my-divider: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 12'><path d='M4 6h70M106 6h70' stroke='%23f39bc4' stroke-width='1.2' stroke-dasharray='1 4' stroke-linecap='round'/><path d='M90 11S84 7.6 84 4.4A2.8 2.8 0 0 1 90 3.4a2.8 2.8 0 0 1 6 1C96 7.6 90 11 90 11z' fill='%23f39bc4'/><path d='M79 6l1.5-1.5L82 6l-1.5 1.5zM98 6l1.5-1.5L101 6l-1.5 1.5z' fill='%23f39bc4'/></svg>") !important;
+  --ctk-novel-sep-box-height: 12px !important;
+  --ctk-novel-sep-bg: var(--my-divider) center / 180px 12px no-repeat !important;
 }
 html.ctk-bg-active[data-ctk-ui-style][data-ctk-theme="light"] {
-  --my-accent: #a08840 !important;
-  --my-line: rgba(120,100,50,.24) !important;
-  --my-surface: rgba(255,253,247,calc(var(--ctk-theme-surface-alpha,.86) * .92)) !important;
-  --my-surface-2: rgba(246,242,230,calc(var(--ctk-theme-surface-alpha,.86) * .92)) !important;
-  --my-shadow: 0 10px 26px rgba(70,60,30,.12), inset 0 1px 0 rgba(255,255,255,.8) !important;
-  --my-divider: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 168 14'><path d='M2 7h62M104 7h62' stroke='%23a08840' stroke-opacity='.45'/><g fill='%23a08840'><path d='M84 1.5l1.4 4.1 4.1 1.4-4.1 1.4L84 12.5l-1.4-4.1L78.5 7l4.1-1.4z'/><circle cx='72' cy='7' r='1.2' opacity='.7'/><circle cx='96' cy='7' r='1.2' opacity='.7'/></g></svg>") !important;
+  --my-accent: #d65a96 !important;
+  --my-line: rgba(214,90,150,.36) !important;
+  --my-surface: rgba(255,248,251,calc(var(--ctk-theme-surface-alpha,.86) * .94)) !important;
+  --my-glow: 0 0 0 1px rgba(214,90,150,.10), 0 10px 26px rgba(120,40,80,.12) !important;
+  --my-divider: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 12'><path d='M4 6h70M106 6h70' stroke='%23d65a96' stroke-width='1.2' stroke-dasharray='1 4' stroke-linecap='round'/><path d='M90 11S84 7.6 84 4.4A2.8 2.8 0 0 1 90 3.4a2.8 2.8 0 0 1 6 1C96 7.6 90 11 90 11z' fill='%23d65a96'/><path d='M79 6l1.5-1.5L82 6l-1.5 1.5zM98 6l1.5-1.5L101 6l-1.5 1.5z' fill='%23d65a96'/></svg>") !important;
 }
 
-/* 말풍선: 좌상단 장식선 + 윗변의 초승달 배지 */
+/* 말풍선: 새틴 표면 + 스티치 + 윗변 리본 + 아랫변 레이스 */
 html.ctk-bg-active[data-ctk-ui-style] [data-ctk-bubble="chat"] {
   position: relative !important; isolation: isolate !important; overflow: visible !important;
-  border: 1px solid var(--my-line) !important; border-radius: 18px !important;
-  background: linear-gradient(180deg, var(--my-surface-2), var(--my-surface)) !important;
-  box-shadow: var(--my-shadow) !important;
-  backdrop-filter: blur(var(--ctk-glass-blur,10px)) !important; -webkit-backdrop-filter: blur(var(--ctk-glass-blur,10px)) !important;
+  margin-top: 14px !important; border: 1px solid var(--my-line) !important; border-radius: 20px !important;
+  outline: 1px dashed var(--my-line) !important; outline-offset: -7px !important;
+  background: var(--my-surface) !important; box-shadow: var(--my-glow) !important;
 }
 html.ctk-bg-active[data-ctk-ui-style] [data-ctk-bubble="chat"]::before {
-  content: "" !important; position: absolute !important; left: 0 !important; top: 0 !important;
-  width: 40px !important; height: 40px !important; z-index: 0 !important; pointer-events: none !important;
-  background: var(--my-accent) !important; opacity: .7 !important;
-  -webkit-mask: var(--my-corner) center/contain no-repeat !important; mask: var(--my-corner) center/contain no-repeat !important;
+  content: "" !important; position: absolute !important; left: 50% !important; top: -16px !important;
+  width: 48px !important; height: 30px !important; transform: translateX(-50%) !important;
+  z-index: 2 !important; pointer-events: none !important; background: var(--my-accent) !important;
+  -webkit-mask: var(--my-ribbon) center/contain no-repeat !important; mask: var(--my-ribbon) center/contain no-repeat !important;
 }
 html.ctk-bg-active[data-ctk-ui-style] [data-ctk-bubble="chat"]::after {
-  content: "" !important; position: absolute !important; right: 22px !important; top: -7px !important;
-  width: 14px !important; height: 14px !important; z-index: 2 !important; pointer-events: none !important;
-  background: var(--my-accent) !important;
-  -webkit-mask: var(--my-moon) center/contain no-repeat !important; mask: var(--my-moon) center/contain no-repeat !important;
+  content: "" !important; position: absolute !important; left: 16px !important; right: 16px !important; bottom: -8px !important;
+  height: 8px !important; z-index: 0 !important; pointer-events: none !important; background: var(--my-accent) !important; opacity: .85 !important;
+  -webkit-mask: var(--my-lace) 0 0/16px 8px repeat-x !important; mask: var(--my-lace) 0 0/16px 8px repeat-x !important;
 }
 html.ctk-bg-active[data-ctk-ui-style] [data-ctk-bubble="chat"] .wrtn-markdown { position: relative !important; z-index: 1 !important; }
 
 /* 입력창·추천 답변·수정 중 */
 html.ctk-bg-active[data-ctk-ui-style] main [data-ctk-input-box] {
-  border: 1px solid var(--my-line) !important; border-top-color: var(--my-accent) !important; border-radius: 18px !important;
-  background: var(--my-surface) !important; background-image: none !important; box-shadow: var(--my-shadow) !important;
+  border: 1px solid var(--my-line) !important; border-radius: 20px !important;
+  outline: 1px dashed var(--my-line) !important; outline-offset: -6px !important;
+  background: var(--my-surface) !important; background-image: none !important; box-shadow: var(--my-glow) !important;
 }
 html.ctk-bg-active[data-ctk-ui-style] main [data-ctk-suggestion-button] {
-  border: 1px solid var(--my-line) !important; border-radius: 14px !important;
+  border: 1px solid var(--my-line) !important; border-radius: 999px !important;
   background: var(--my-surface) !important; background-image: none !important; color: var(--ctk-readable-text) !important;
 }
 html.ctk-bg-active[data-ctk-ui-style] main [data-ctk-edit-bubble] {
-  border: 1px dashed var(--my-line) !important; border-radius: 18px !important; background: var(--my-surface-2) !important;
+  border: 1px dashed var(--my-accent) !important; border-radius: 20px !important; background: var(--my-surface) !important;
 }
 
-/* 코드블록: 별 하나가 붙은 머리줄 */
+/* 코드블록: 핑크 스트라이프 택 */
 html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock] {
-  position: relative !important; border: 1px solid var(--my-line) !important; border-radius: 12px !important;
-  background: transparent !important; box-shadow: var(--my-shadow) !important;
+  position: relative !important; border: 1px dashed var(--my-line) !important; border-radius: 14px !important;
+  background: transparent !important; box-shadow: var(--my-glow) !important;
 }
 html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock-head] {
-  padding-left: 26px !important; border-bottom: 1px solid var(--my-line) !important;
-  background: linear-gradient(90deg, rgba(var(--ctk-code-rgb),.16), rgba(var(--ctk-code-rgb),.04)) !important;
+  padding-left: 30px !important; border-bottom: 1px dashed var(--my-line) !important;
+  background: repeating-linear-gradient(135deg, rgba(var(--ctk-code-rgb),.16) 0 6px, rgba(var(--ctk-code-rgb),.06) 6px 12px) !important;
 }
 html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock-head]::before {
-  content: "" !important; position: absolute !important; left: 10px !important; top: 13px !important;
-  width: 9px !important; height: 9px !important; background: var(--my-accent) !important;
-  -webkit-mask: var(--my-star) center/contain no-repeat !important; mask: var(--my-star) center/contain no-repeat !important;
+  content: "" !important; position: absolute !important; left: 11px !important; top: 12px !important;
+  width: 12px !important; height: 11px !important; background: var(--my-accent) !important;
+  -webkit-mask: var(--my-heart) center/contain no-repeat !important; mask: var(--my-heart) center/contain no-repeat !important;
 }
-html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock-body] { background: rgba(10,12,22,.5) !important; }
-html.ctk-bg-active[data-ctk-ui-style][data-ctk-theme="light"][data-ctk-code-bg="on"] main [data-ctk-codeblock-body] { background: rgba(160,136,64,.06) !important; }
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-code-bg="on"] main [data-ctk-codeblock-body] { background: rgba(10,4,9,.55) !important; }
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-theme="light"][data-ctk-code-bg="on"] main [data-ctk-codeblock-body] { background: rgba(214,90,150,.05) !important; }
 
-/* 마크다운: 달 제목, 별 목록, 달 구분선 */
+/* 마크다운: 하트 제목, ♡ 목록, 하트 구분선 */
 html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] {
-  --ctk-md-accent: var(--my-accent) !important; --ctk-md-accent-soft: rgba(205,184,120,.14) !important; --ctk-md-line: var(--my-line) !important;
-  --ctk-md-quote-line: rgba(205,184,120,.5) !important; --ctk-md-code-bg: rgba(205,184,120,.10) !important; --ctk-md-code-text: var(--ctk-strong-text) !important;
-  --ctk-md-list-marker: "✦  " !important; --ctk-md-heading-prefix: "" !important;
+  --ctk-md-accent: var(--my-accent) !important; --ctk-md-accent-soft: rgba(243,155,196,.16) !important;
+  --ctk-md-line: var(--my-line) !important; --ctk-md-quote-line: var(--my-accent) !important;
+  --ctk-md-code-bg: rgba(243,155,196,.12) !important; --ctk-md-code-text: var(--ctk-strong-text) !important;
+  --ctk-md-list-marker: "♡  " !important; --ctk-md-heading-prefix: "" !important;
 }
 html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-ctk-message-group] .wrtn-markdown :is(h1,h2,h3)::before {
-  content: "" !important; display: inline-block !important; width: .72em !important; height: .72em !important;
-  margin-right: .4em !important; vertical-align: -.04em !important; background: var(--my-accent) !important;
-  -webkit-mask: var(--my-moon) center/contain no-repeat !important; mask: var(--my-moon) center/contain no-repeat !important;
+  content: "" !important; display: inline-block !important; width: .8em !important; height: .72em !important;
+  margin-right: .4em !important; vertical-align: -.02em !important; background: var(--my-accent) !important;
+  -webkit-mask: var(--my-heart) center/contain no-repeat !important; mask: var(--my-heart) center/contain no-repeat !important;
+}
+html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-ctk-message-group] .wrtn-markdown blockquote {
+  border-left: 3px double var(--my-accent) !important;
 }
 html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-ctk-message-group] .wrtn-markdown hr {
-  height: 14px !important; margin: 1.4em 0 !important; border: 0 !important;
-  background: var(--my-divider) center / 168px 14px no-repeat !important;
+  height: 12px !important; margin: 1.4em 0 !important; border: 0 !important;
+  background: var(--my-divider) center / 180px 12px no-repeat !important;
 }
 \`\`\`
 `;
@@ -9174,7 +9215,11 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     if (!themeOf(s.theme)) s.theme = DEFAULTS.theme;
     s.palette = clamp(Math.round(s.palette) || 0, 0, themeOf(s.theme).palettes.length - 1);
     if (!Array.isArray(s.colors) || s.colors.length !== 12) s.colors = null;
+    s.bg.mobile ??= clone(DEFAULTS.bg.mobile); // Mobile 배경을 아직 정하지 않은 프리셋
   }
+  // 화면 폭으로 PC/Mobile 배경을 고른다(크랙 레이아웃 전환 기준과 같음).
+  const MOBILE_SCREEN = matchMedia('(max-width: 767px)');
+  const screenBg = s => MOBILE_SCREEN.matches ? s.bg.mobile : s.bg;
 
   // ───────────────────────── 저장소 ─────────────────────────
   const data = { rooms: new Map(), presets: new Map(), fonts: new Map(), themes: new Map() };
@@ -9238,7 +9283,13 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
       throw error;
     }
   }
-  const getRecord = (store, kind, id) => requestResult(store.get([kind, id]));
+  // commit 작업 안에서 읽는다. Firebase(REMOTE)는 읽어 둔 기록을 쓴다. 이미지는 어느 쪽이든 IndexedDB에 있다.
+  const getRecord = (store, kind, id) => store === REMOTE
+    ? Promise.resolve(data[kind].has(id) ? clone(data[kind].get(id)) : undefined)
+    : requestResult(store.get([kind, id]));
+  const hasRecord = (store, kind, id) => store !== REMOTE ? requestResult(store.getKey([kind, id])).then(Boolean)
+    : kind === 'images' ? idb('readonly', s => requestResult(s.getKey([kind, id]))).then(Boolean)
+    : Promise.resolve(data[kind].has(id));
   const listRecords = (store, kind) => requestResult(store.getAll(IDBKeyRange.bound([kind], [kind, []])));
 
   function cacheChanges(changes) {
@@ -9250,6 +9301,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     if (changes.some(c => c.kind === 'images')) clearGallery();
   }
   async function commit(work, allowCreate = false) {
+    if (remote()) return commitRemote(work);
     try {
       if (allowCreate) await connectDatabase(true);
       if (!database) return false;
@@ -9275,7 +9327,14 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     }
   }
   async function onStorageChange({ data: keys }) {
-    if (!Array.isArray(keys)) return;
+    if (keys === 'backend') { // 다른 탭에서 저장소를 바꿈
+      fbConfig = GM_getValue(FB_CONFIG, null);
+      fbSession = readFbSession();
+      reloadData();
+      return;
+    }
+    if (keys?.remote) { if (remote()) onRemoteChange(keys.remote); return; }
+    if (remote() || !Array.isArray(keys)) return;
     const changed = keys.filter(key => Array.isArray(key) && key.length === 2 && typeof key[0] === 'string'
       && (Object.hasOwn(data, key[0]) || key[0] === 'images') && typeof key[1] === 'string');
     if (!changed.length) return;
@@ -9289,6 +9348,365 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     } catch (_) {
       toast('다른 탭에서 변경한 설정을 불러오지 못했습니다.');
     }
+  }
+  async function loadLocal() {
+    if (!(await connectDatabase())) return;
+    const kinds = Object.keys(data);
+    const groups = await idb('readonly', store => Promise.all(kinds.map(kind => listRecords(store, kind))));
+    groups.forEach((records, i) => records.forEach(record => data[kinds[i]].set(record.id, record)));
+  }
+  // 저장소를 바꾼 뒤 기록을 처음부터 다시 읽는다.
+  async function reloadData() {
+    for (const cache of Object.values(data)) cache.clear();
+    etags.clear();
+    clearGallery();
+    try {
+      if (remote()) {
+        await connectDatabase(true); // 이미지 캐시
+        await fbLoadRoom(roomId());
+        if (panel) await fbLoadLists();
+      } else await loadLocal();
+    } catch (e) {
+      toast(e.message);
+    }
+    refreshPreset();
+  }
+
+  // ───────────────────────── Firebase Realtime Database ─────────────────────────
+  // 연결 정보는 Tampermonkey 저장소에만 둔다(사이트의 다른 스크립트가 읽지 못한다).
+  // 읽기: 채팅방에 들어오면 그 방의 연결·프리셋(+테마·폰트)만, 설정창을 열면 목록 표시용 전체 목록을 읽는다.
+  // 저장: 경로를 직접 읽거나 저장한 응답에서 받은 ETag로만 조건부 저장한다. 저장 직전에 다시 읽지 않는다.
+  const FB_CONFIG = 'firebase-config', FB_SESSION = 'firebase-session';
+  const FB_ROOT = `${DB_NAME}/${DATA_VERSION}`;
+  const FB_TEXT_MAX = 10 * 1024 * 1024; // Realtime Database 문자열 값 한도
+  const FB_LIST_KINDS = ['rooms', 'presets', 'fonts', 'themes'];
+  const IMMUTABLE_KINDS = new Set(['images', 'fonts']); // 만든 뒤 고치지 않으므로 삭제에 조건이 필요 없다
+  const REMOTE = {}; // commit 작업에 넘기는 Firebase용 store 표시
+  const etags = new Map(); // 'kind/id' → 그 경로의 저장 기준 ETag
+  let fbConfig = GM_getValue(FB_CONFIG, null);
+  let fbSession = readFbSession();
+  let tokenRefresh = null, remoteQueue = Promise.resolve();
+  const remote = () => !!fbSession;
+
+  function readFbSession() {
+    const s = GM_getValue(FB_SESSION, null);
+    return s && fbConfig && s.databaseURL === fbConfig.databaseURL ? s : null;
+  }
+  function parseFbConfig(text) {
+    let input;
+    try { input = JSON.parse(text); } catch (_) {
+      throw new Error('firebaseConfig를 JSON 형식으로 입력해 주세요. 키와 문자열은 큰따옴표로 감싸고 마지막 쉼표는 지웁니다.');
+    }
+    const apiKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : '';
+    if (!apiKey) throw new Error('firebaseConfig에 apiKey가 없습니다.');
+    let url = null;
+    try { url = new URL(input.databaseURL); } catch (_) { /* 아래에서 안내 */ }
+    if (!url) throw new Error('firebaseConfig에 databaseURL이 없습니다. Realtime Database 데이터 탭 위쪽의 주소를 넣어 주세요.');
+    if (url.protocol !== 'https:' || !/^[a-z0-9.-]+\.(firebaseio\.com|firebasedatabase\.app)$/i.test(url.hostname)
+      || (url.pathname !== '/' && url.pathname !== '') || url.search || url.hash) {
+      throw new Error('databaseURL에는 Realtime Database의 https 루트 주소(…firebaseio.com 또는 …firebasedatabase.app)를 넣어 주세요.');
+    }
+    return { apiKey, databaseURL: url.origin };
+  }
+
+  function fbRequest(method, url, body, headers = {}) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method, url, headers, timeout: 60000, anonymous: true,
+        ...(body !== undefined ? { data: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
+        onload(r) {
+          let json = null;
+          try { if (r.responseText) json = JSON.parse(r.responseText); } catch (_) {
+            reject(new Error(`Firebase에서 올바르지 않은 응답을 받았습니다. (${r.status})`));
+            return;
+          }
+          resolve({ status: r.status, data: json, etag: /^etag:\s*(.+?)\s*$/im.exec(r.responseHeaders || '')?.[1] || null });
+        },
+        onerror: () => reject(new Error('Firebase에 연결하지 못했습니다. 네트워크와 Tampermonkey의 외부 연결 허용을 확인해 주세요.')),
+        ontimeout: () => reject(new Error('Firebase 응답 시간이 초과되었습니다.')),
+      });
+    });
+  }
+  function fbCheck(r) {
+    if (r.status >= 200 && r.status < 300) return;
+    const reason = r.data?.error?.message || r.data?.error;
+    const known = {
+      INVALID_LOGIN_CREDENTIALS: '이메일 또는 비밀번호가 맞지 않습니다.',
+      EMAIL_NOT_FOUND: '이메일 또는 비밀번호가 맞지 않습니다.',
+      INVALID_PASSWORD: '이메일 또는 비밀번호가 맞지 않습니다.',
+      INVALID_EMAIL: '이메일 형식이 올바르지 않습니다.',
+      USER_DISABLED: '사용 중지된 Firebase 사용자입니다.',
+      OPERATION_NOT_ALLOWED: 'Firebase 인증에서 이메일/비밀번호 로그인이 꺼져 있습니다. 연동 가이드 3단계를 확인해 주세요.',
+      TOO_MANY_ATTEMPTS_TRY_LATER: '로그인 시도가 많습니다. 잠시 후 다시 시도해 주세요.',
+      'Permission denied': '보안규칙이 이 계정의 읽기·쓰기를 막고 있습니다. 보안규칙을 복사해 Firebase에 게시해 주세요.',
+    };
+    if (known[reason]) throw new Error(known[reason]);
+    if (String(reason).startsWith('API key not valid')) throw new Error('firebaseConfig의 apiKey가 올바르지 않습니다.');
+    throw new Error(`Firebase 요청이 실패했습니다. (${r.status}${reason ? ' · ' + reason : ''})`);
+  }
+  async function fbSignIn(config, email, password) {
+    const r = await fbRequest('POST', `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(config.apiKey)}`,
+      { email, password, returnSecureToken: true }, { 'Content-Type': 'application/json' });
+    fbCheck(r);
+    const a = r.data;
+    return { uid: a.localId, email: a.email || email, idToken: a.idToken, refreshToken: a.refreshToken,
+      expiresAt: Date.now() + Number(a.expiresIn) * 1000, databaseURL: config.databaseURL };
+  }
+  async function fbToken() {
+    const stored = readFbSession(); // 다른 탭이 먼저 갱신했을 수 있다
+    if (stored?.refreshToken === fbSession.refreshToken && stored.expiresAt > fbSession.expiresAt) fbSession = stored;
+    if (fbSession.expiresAt > Date.now() + 60000) return fbSession.idToken;
+    tokenRefresh ||= (async () => {
+      const current = fbSession;
+      const r = await fbRequest('POST', `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(fbConfig.apiKey)}`,
+        new URLSearchParams({ grant_type: 'refresh_token', refresh_token: current.refreshToken }).toString(),
+        { 'Content-Type': 'application/x-www-form-urlencoded' });
+      if (r.status >= 400) throw new Error('Firebase 로그인이 만료되었습니다. 설정창 위쪽의 저장소 버튼에서 다시 연결해 주세요.');
+      const next = { ...current, idToken: r.data.id_token, refreshToken: r.data.refresh_token,
+        expiresAt: Date.now() + Number(r.data.expires_in) * 1000 };
+      if (fbSession === current) { fbSession = next; GM_setValue(FB_SESSION, next); }
+      return next.idToken;
+    })().finally(() => { tokenRefresh = null; });
+    return tokenRefresh;
+  }
+  const fbUrlOf = (databaseURL, token, path, query = '') =>
+    `${databaseURL}/${FB_ROOT}${path ? '/' + path : ''}.json?auth=${encodeURIComponent(token)}${query}`;
+  const fbUrl = async (path, query) => fbUrlOf(fbConfig.databaseURL, await fbToken(), path, query);
+
+  // 값 ↔ 기록. 경로가 kind·id를 담으므로 값에는 넣지 않는다.
+  const toRemote = ({ kind, id, ...value }) => value;
+  const fromRemote = (kind, id, value) => value && typeof value === 'object' ? { kind, id, ...value } : null;
+  function cacheRemote(kind, id, record, etag) {
+    if (record) data[kind].set(id, record); else data[kind].delete(id);
+    etags.set(`${kind}/${id}`, etag);
+  }
+  // 경로를 직접 읽는다. 돌려받은 ETag가 이후 그 경로의 저장 기준이 된다.
+  async function fbLoad(kind, id) {
+    const r = await fbRequest('GET', await fbUrl(`${kind}/${id}`), undefined, { 'X-Firebase-ETag': 'true' });
+    fbCheck(r);
+    if (!r.etag) throw new Error('Firebase 응답에서 ETag를 읽지 못했습니다.');
+    return { record: fromRemote(kind, id, r.data), etag: r.etag };
+  }
+  // 목록 표시용. 저장 기준(ETag)이 있는 기록은 건드리지 않는다.
+  async function fbList(kind) {
+    const r = await fbRequest('GET', await fbUrl(kind));
+    fbCheck(r);
+    const all = r.data && typeof r.data === 'object' ? r.data : {};
+    for (const id of [...data[kind].keys()]) {
+      if (!etags.has(`${kind}/${id}`) && !Object.hasOwn(all, id)) data[kind].delete(id);
+    }
+    for (const [id, value] of Object.entries(all)) {
+      const record = fromRemote(kind, id, value);
+      if (record && !etags.has(`${kind}/${id}`)) data[kind].set(id, record);
+    }
+  }
+  async function fbLoadLists() {
+    await Promise.all(FB_LIST_KINDS.map(fbList));
+  }
+  // 프리셋을 쓰기 시작할 때 읽는다. 테마·폰트를 함께 받아 두어야 읽을 때 검증에서 기본값으로 바뀌지 않는다.
+  async function fbLoadPreset(id) {
+    const { record, etag } = await fbLoad('presets', id);
+    const s = record?.settings;
+    const need = [s?.theme?.startsWith('u-') && !data.themes.has(s.theme) && ['themes', s.theme],
+      s?.font?.id && !data.fonts.has(s.font.id) && ['fonts', s.font.id]].filter(Boolean);
+    await Promise.all(need.map(async ([kind, ref]) => {
+      const r = await fbRequest('GET', await fbUrl(`${kind}/${ref}`));
+      fbCheck(r);
+      const dep = fromRemote(kind, ref, r.data);
+      if (dep) data[kind].set(ref, dep);
+    }));
+    cacheRemote('presets', id, record, etag);
+  }
+  async function fbLoadRoom(room) {
+    if (!room) return;
+    if (!etags.has(`rooms/${room}`)) {
+      const { record, etag } = await fbLoad('rooms', room);
+      cacheRemote('rooms', room, record, etag);
+    }
+    const presetId = data.rooms.get(room)?.presetId;
+    if (presetId && !etags.has(`presets/${presetId}`)) await fbLoadPreset(presetId);
+  }
+  // 들어온 채팅방에 필요한 기록만 읽는다.
+  async function syncRoom() {
+    const room = roomId();
+    if (!remote() || !room) return;
+    try { await fbLoadRoom(room); } catch (e) { toast(e.message); return; }
+    if (room === roomId()) refreshPreset();
+  }
+
+  // ── 이미지: 등록할 때마다 새 ID를 쓰고 내용은 바뀌지 않으므로, 키만 비교해 기기 사본(IndexedDB)에 없는 것만 받는다.
+  const blobToDataUrl = blob => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  function dataUrlToBlob(url) {
+    const comma = url.indexOf(',');
+    const bin = atob(url.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: url.slice(5, url.indexOf(';')) });
+  }
+  const imageTooLarge = size => `이미지가 Firebase 저장 한도(약 7.5MB)를 넘습니다. (${(size / 1048576).toFixed(1)}MB) 용량을 줄여 다시 추가해 주세요.`;
+  async function fbFetchImage(id) {
+    const r = await fbRequest('GET', await fbUrl(`images/${id}`));
+    fbCheck(r);
+    if (typeof r.data !== 'string') return null;
+    const blob = dataUrlToBlob(r.data);
+    await idb('readwrite', store => { store.put({ kind: 'images', id, blob }); });
+    return blob;
+  }
+  async function fbSyncImages() {
+    const r = await fbRequest('GET', await fbUrl('images', '&shallow=true'));
+    fbCheck(r);
+    const keys = new Set(Object.keys(r.data || {}));
+    const range = IDBKeyRange.bound(['images'], ['images', []]);
+    const cached = new Set((await idb('readonly', store => requestResult(store.getAllKeys(range)))).map(k => k[1]));
+    await idb('readwrite', store => { for (const id of cached) if (!keys.has(id)) store.delete(['images', id]); });
+    for (const id of keys) if (!cached.has(id)) await fbFetchImage(id);
+  }
+  async function fbAddImage(id, file) {
+    const url = await blobToDataUrl(file);
+    if (url.length > FB_TEXT_MAX) { toast(imageTooLarge(file.size)); return false; }
+    await fbWrite({ kind: 'images', id, record: { kind: 'images', id, url } });
+    await idb('readwrite', store => { store.put({ kind: 'images', id, blob: file }); });
+    storageChannel?.postMessage({ remote: [['images', id, null, null]] });
+    return true;
+  }
+
+  // ── 저장
+  // 받은 ETag로 조건부 PUT한다. 기준이 없는 경로는 새 기록이므로 비어 있을 때만 만든다(null_etag).
+  async function fbWrite({ kind, id, record }) {
+    const key = `${kind}/${id}`;
+    const value = !record ? null : kind === 'images' ? record.url : toRemote(record);
+    const headers = { 'Content-Type': 'application/json', 'X-Firebase-ETag': 'true' };
+    if (record || !IMMUTABLE_KINDS.has(kind)) headers['if-match'] = etags.get(key) || 'null_etag';
+    let r = await fbRequest('PUT', await fbUrl(key), value, headers);
+    while (r.status === 412) {
+      const latest = fromRemote(kind, id, r.data);
+      if (!(await chooseConflict(kind, record, latest))) {
+        cacheRemote(kind, id, latest, r.etag);
+        return false;
+      }
+      headers['if-match'] = r.etag;
+      r = await fbRequest('PUT', await fbUrl(key), value, headers);
+    }
+    fbCheck(r);
+    if (kind === 'images') {
+      if (!record) await idb('readwrite', store => { store.delete(['images', id]); });
+    } else cacheRemote(kind, id, record, r.etag);
+    return true;
+  }
+  // 저장은 한 번에 하나씩 한다. 앞 저장이 받은 ETag를 다음 저장이 쓴다.
+  function commitRemote(work) {
+    const run = remoteQueue.then(async () => {
+      const changes = [];
+      await work(REMOTE, record => changes.push({ kind: record.kind, id: record.id, record }),
+        (kind, id) => changes.push({ kind, id }));
+      let saved = true;
+      for (const change of changes) saved = (await fbWrite(change)) && saved;
+      if (changes.some(c => c.kind === 'images')) clearGallery();
+      if (changes.length) storageChannel?.postMessage({ remote: changes.map(({ kind, id }) => [kind, id,
+        kind === 'images' ? null : data[kind].get(id) || null, etags.get(`${kind}/${id}`) || null]) });
+      if (!saved) refreshPreset();
+      return saved;
+    }).catch(e => { toast(e.message); return false; });
+    remoteQueue = run;
+    return run;
+  }
+  // 같은 브라우저의 다른 탭이 저장한 결과. 그 응답의 ETag가 최신 기준이다.
+  function onRemoteChange(changes) {
+    for (const [kind, id, record, etag] of changes) {
+      if (kind === 'images') clearGallery();
+      else if (data[kind] && etag) cacheRemote(kind, id, record, etag);
+    }
+    refreshPreset();
+  }
+  function chooseConflict(kind, mine, latest) {
+    const name = (mine || latest)?.name;
+    const what = { rooms: '이 채팅방의 프리셋 선택', presets: `프리셋 '${name}'`, themes: `테마 '${name}'` }[kind] || '설정';
+    return choose({
+      title: '다른 곳에서 먼저 저장했습니다',
+      question: `${esc(what)}이(가) 다른 기기나 탭에서 바뀌었습니다. 남길 쪽을 선택해 주세요.`,
+      options: [
+        { key: 'latest', icon: icon.flame, name: '최신본', detail: latest ? '다른 곳에서 저장한 내용' : '다른 곳에서 삭제됨', lost: '덮어쓸 데이터' },
+        { key: 'mine', icon: icon.pencil, name: '내 변경', detail: mine ? '이 화면에서 바꾼 내용' : '이 화면에서 삭제함', lost: '버릴 변경' },
+      ],
+      effect: c => c === 'mine'
+        ? '<strong>최신본을 내 변경으로 덮어씁니다.</strong><br>다른 곳에서 바꾼 내용은 사라집니다.'
+        : '<strong>내 변경을 버리고 최신본을 불러옵니다.</strong>',
+      apply: c => c === 'mine' ? '덮어쓰기' : '최신본 사용',
+    }).then(c => c === 'mine');
+  }
+
+  // ── 연결·해제
+  async function localHasData() {
+    if (!(await connectDatabase())) return false;
+    return (await idb('readonly', store => requestResult(store.count()))) > 0;
+  }
+  async function clearLocal(keepImages) {
+    if (!(await connectDatabase())) return;
+    await idb('readwrite', store => {
+      for (const kind of keepImages ? FB_LIST_KINDS : [...FB_LIST_KINDS, 'images']) store.delete(IDBKeyRange.bound([kind], [kind, []]));
+    });
+  }
+  // 이 브라우저의 기록을 Firebase 데이터 전체로 올린다. overwrite가 아니면 Firebase가 비어 있을 때만 쓴다.
+  async function uploadLocal(config, session, overwrite) {
+    const records = await idb('readonly', store => requestResult(store.getAll()));
+    const tree = {};
+    for (const r of records) {
+      const value = r.kind === 'images' ? await blobToDataUrl(r.blob) : toRemote(r);
+      if (r.kind === 'images' && value.length > FB_TEXT_MAX) {
+        throw new Error(`${imageTooLarge(r.blob.size)} 배경 탭에서 그 이미지를 지운 뒤 다시 연결해 주세요.`);
+      }
+      (tree[r.kind] ||= {})[r.id] = value;
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (!overwrite) headers['if-match'] = 'null_etag';
+    const r = await fbRequest('PUT', fbUrlOf(config.databaseURL, session.idToken, ''), tree, headers);
+    if (r.status === 412) throw new Error('그사이 Firebase에 데이터가 생겼습니다. 다시 연결해 주세요.');
+    fbCheck(r);
+  }
+  async function fbConnect(configText, email, password) {
+    const config = parseFbConfig(configText);
+    if (!email || !password) throw new Error('이메일과 비밀번호를 입력해 주세요.');
+    const session = await fbSignIn(config, email, password);
+    if (pop?.dataset.kind === 'storage') { // 보안규칙에 넣을 UID
+      pop.dataset.uid = session.uid;
+      pop.querySelector('[data-fb-rules] textarea').value = rulesText(session.uid);
+    }
+    const r = await fbRequest('GET', fbUrlOf(config.databaseURL, session.idToken, '', '&shallow=true'));
+    fbCheck(r);
+    const remoteHas = r.data !== null, localHas = await localHasData();
+    const choice = !localHas ? 'firebase' : !remoteHas ? 'local' : await choose({
+      title: '사용할 데이터를 선택하세요',
+      question: '이 브라우저와 Firebase 양쪽에 데이터가 있습니다.<br>연결 후 사용할 데이터를 선택해 주세요.',
+      options: [
+        { key: 'firebase', icon: icon.flame, name: 'Firebase', detail: 'Firebase에 저장된 데이터', lost: '덮어쓸 데이터' },
+        { key: 'local', icon: icon.database, name: '이 브라우저', detail: 'IndexedDB에 저장된 데이터', lost: '삭제할 데이터' },
+      ],
+      effect: c => c === 'local'
+        ? '<strong>이 브라우저의 데이터로 Firebase 데이터를 덮어씁니다.</strong><br>Firebase의 기존 데이터는 사라집니다. 업로드한 뒤 이 브라우저의 원본은 지웁니다(이미지는 캐시로 남김).'
+        : '<strong>Firebase 데이터를 사용합니다.</strong><br>이 브라우저의 데이터는 삭제됩니다.',
+      apply: c => c === 'local' ? '덮어쓰고 연결' : '삭제하고 연결',
+    });
+    if (!choice) return false;
+    if (choice === 'local') await uploadLocal(config, session, remoteHas);
+    if (localHas) await clearLocal(choice === 'local');
+    GM_setValue(FB_CONFIG, config);
+    GM_setValue(FB_SESSION, session);
+    fbConfig = config;
+    fbSession = session;
+    storageChannel?.postMessage('backend');
+    await reloadData();
+    return true;
+  }
+  async function fbDisconnect() {
+    GM_setValue(FB_SESSION, null);
+    fbSession = null;
+    storageChannel?.postMessage('backend');
+    await reloadData();
   }
 
   // ───────────────────────── 화면 모드 (다크/라이트) ─────────────────────────
@@ -9319,16 +9737,17 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
 
   function computeVars(s, mode) {
     const c = colorsOf(s, mode);
+    const img = screenBg(s);
     const ui = clamp(s.bg.uiOpacity, 0.18, 1);
     const rate = (ui - 0.18) / 0.82;
-    const dim = clamp(s.bg.dim, 0, 0.78);
+    const dim = clamp(img.dim, 0, 0.78);
     const strength = clamp(s.bg.novelShadeStrength, 0.05, 0.85);
     const shade = Math.min(0.44, 0.02 + 0.52 * Math.pow(strength, 1.65)).toFixed(4);
     const fontStack = fontStackOf(s);
     return {
       '--ctk-image-opacity': '0.64',
-      '--ctk-blur': clamp(s.bg.blur, 0, 22) + 'px',
-      '--ctk-scale': String(clamp(s.bg.zoom, 0.86, 1.28)),
+      '--ctk-blur': clamp(img.blur, 0, 22) + 'px',
+      '--ctk-scale': String(clamp(img.zoom, 0.86, 1.28)),
       '--ctk-dim-overlay': String(Math.min(0.18, dim * 0.18)),
       '--ctk-saturate': '1.05',
       '--ctk-effective-brightness': String(Math.max(0.12, 0.82 * Math.max(0.2, 1 - dim * 0.86))),
@@ -9561,15 +9980,16 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
   async function syncBackground() {
     const html = document.documentElement;
     const root = ensureLayer();
-    const id = S.bg.imageId;
+    const id = screenBg(S).imageId;
     if (!root || !id) { bgToken++; html.classList.remove('ctk-bg-image-active'); return; }
     if (id !== bgUrlId) {
       html.classList.remove('ctk-bg-image-active');
       const token = ++bgToken;
-      const rec = await idb('readonly', store => getRecord(store, 'images', id)).catch(() => null);
-      if (token !== bgToken || activePreset()?.settings.bg.imageId !== id) return;
+      let blob = (await idb('readonly', store => getRecord(store, 'images', id)).catch(() => null))?.blob;
+      if (!blob && remote()) blob = await fbFetchImage(id).catch(e => { toast(e.message); return null; }); // 기기 사본이 없을 때만 받는다
+      if (token !== bgToken || !S || screenBg(S).imageId !== id) return;
       if (bgUrl) URL.revokeObjectURL(bgUrl);
-      bgUrl = rec?.blob ? URL.createObjectURL(rec.blob) : '';
+      bgUrl = blob ? URL.createObjectURL(blob) : '';
       bgUrlId = id;
     }
     const img = root.querySelector('img');
@@ -10025,6 +10445,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
       path = location.pathname;
       quoteKey = '';
       loadCurrentSettings();
+      syncRoom(); // Firebase: 이 방에 필요한 기록을 읽은 뒤 다시 적용한다
       staticDirty = true;
       if (S && appliedTheme === S.theme) document.querySelectorAll('main ' + SEL.group).forEach(g => dirty.add(g));
       applyAll();
@@ -10084,7 +10505,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
 
   // ───────────────────────── 설정창 ─────────────────────────
   let panel = null, panelRO = null, pop = null, popAnchor = null, tab = 'theme', themeCat = 'all';
-  let gallery = null, galleryFailed = false; // 설정창이 열려 있는 동안의 이미지 목록 [{ id, url }]
+  let gallery = null, galleryFailed = ''; // 설정창이 열려 있는 동안의 이미지 목록 [{ id, url }], 읽기 실패 안내
   const SEND_SHAPE_THEMES = new Set(CSS_PARTS.filter(([k, c]) => k && c.includes('send-shape')).flatMap(([k]) => k.split(',')));
 
   function toast(msg) {
@@ -10104,13 +10525,16 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
       const preset = await getRecord(store, 'presets', id);
       if (!preset) return;
       const { settings } = preset;
-      const previousFont = settings.font.id, previousImage = settings.bg.imageId;
+      normalizeSettings(settings);
+      const previousFont = settings.font.id, previousImages = [settings.bg.imageId, settings.bg.mobile.imageId];
       if (mutator(settings) === false) return;
       normalizeSettings(settings);
       if (settings.font.id && settings.font.id !== previousFont
-        && !(await requestResult(store.getKey(['fonts', settings.font.id])))) settings.font.id = null;
-      if (settings.bg.imageId && settings.bg.imageId !== previousImage
-        && !(await requestResult(store.getKey(['images', settings.bg.imageId])))) settings.bg.imageId = null;
+        && !(await hasRecord(store, 'fonts', settings.font.id))) settings.font.id = null;
+      for (const [i, bg] of [settings.bg, settings.bg.mobile].entries()) {
+        if (bg.imageId && bg.imageId !== previousImages[i]
+          && !(await hasRecord(store, 'images', bg.imageId))) bg.imageId = null;
+      }
       put(preset);
     });
     const stillSelected = room === roomId() && id === activePreset()?.id;
@@ -10125,11 +10549,15 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
       return;
     }
     const owner = panel;
+    // Firebase: 고른 프리셋을 쓰기 시작하는 지금 읽어 저장 기준으로 삼는다.
+    if (remote() && id && !etags.has(`presets/${id}`)) {
+      try { await fbLoadPreset(id); } catch (e) { toast(e.message); return; }
+    }
     const saved = await commit(async (store, put, remove) => {
       const link = await getRecord(store, 'rooms', room);
       if ((link?.presetId || '') === id) return;
       if (!id) remove('rooms', room);
-      else if (await requestResult(store.getKey(['presets', id]))) put({ kind: 'rooms', id: room, presetId: id });
+      else if (await hasRecord(store, 'presets', id)) put({ kind: 'rooms', id: room, presetId: id });
     });
     if (!saved) return;
     refreshPreset();
@@ -10138,6 +10566,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
   function loadCurrentSettings() {
     const preset = activePreset();
     S = preset ? clone(preset.settings) : undefined;
+    if (S) normalizeSettings(S);
   }
   function refreshPreset(render = true) {
     loadCurrentSettings();
@@ -10162,9 +10591,11 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     panelRO = new ResizeObserver(fitMinis);
     panelRO.observe(panel);
     renderPanel(false);
+    if (remote()) fbLoadLists().then(() => panel && renderPanel(), e => toast(e.message)); // 목록 표시용
   }
   function closePanel() {
     if (!panel) return;
+    dlgCancel?.();
     closePop();
     panelRO.disconnect();
     clearGallery();
@@ -10182,7 +10613,8 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
   function onKey(e) {
     if (e.key !== 'Escape') return;
     e.stopPropagation();
-    if (pop) { if (!editorChanged()) closePop(true); }
+    if (dlgCancel) dlgCancel();
+    else if (pop) { if (!editorChanged()) closePop(true); }
     else if (!closePresetList(true)) closePanel();
   }
   function closePresetList(focus = false) {
@@ -10211,6 +10643,9 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     help: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.1-2.4 3.7M12 17.2h.01"/>', 15),
     check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 12),
     chevron: svg('<path d="m6 9 6 6 6-6"/>', 14),
+    database: svg('<ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v13c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-13M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>'),
+    flame: svg('<path d="M12 21c-3.6 0-6.5-2.6-6.5-6.2 0-3.3 2.4-5.3 3.6-7.6.4 1.5 1.1 2.6 2.2 3.3.2-2.9 1.4-5.6 3.6-7.5-.2 2.7.8 4.6 2.2 6.4 1 1.3 1.4 2.7 1.4 4.3 0 4-2.9 7.3-6.5 7.3z"/>'),
+    shield: svg('<path d="M12 3l7 3v5.5c0 4.3-3 7.9-7 9.5-4-1.6-7-5.2-7-9.5V6z"/><path d="M9 12l2 2 4-4"/>', 15),
   };
   const dots = sw => `<span class="ctk-dots">${sw.map(c => `<i style="background:${esc(c)}"></i>`).join('')}</span>`;
 
@@ -10289,14 +10724,17 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
 
   function renderPanel(keepScroll = true) {
     if (!panel) return;
-    const editor = pop?.dataset.kind === 'theme-edit' ? pop : null; // 작성 중인 CSS를 잃지 않게 유지
+    const editor = ['theme-edit', 'storage'].includes(pop?.dataset.kind) ? pop : null; // 작성 중인 내용을 잃지 않게 유지
+    const dlg = panel.querySelector('.ctk-dlg');
     if (!editor) closePop();
     panel.dataset.mode = MODE;
     const old = panel.querySelector('.ctk-body');
     const scroll = keepScroll && old ? old.scrollTop : 0;
     const tabs = [['theme', '테마'], ['bg', '배경'], ['text', '글자'], ['color', '색·강조']];
     panel.innerHTML = `
-      <div class="ctk-head"><h2>배경·테마 설정</h2><button type="button" class="ctk-icon" data-act="close" aria-label="닫기">${icon.close}</button></div>
+      <div class="ctk-head"><h2>배경·테마 설정</h2><div class="ctk-head-acts">
+        <button type="button" class="ctk-icon" data-act="storage" title="${remote() ? 'Firebase에 저장 중' : '이 브라우저(IndexedDB)에 저장 중'}" aria-label="저장소">${remote() ? icon.flame : icon.database}</button>
+        <button type="button" class="ctk-icon" data-act="close" aria-label="닫기">${icon.close}</button></div></div>
       <div class="ctk-presetbar">
         ${presetList()}
         <button type="button" class="ctk-icon" data-act="preset-add" title="새 프리셋" aria-label="새 프리셋">${icon.plus}</button>
@@ -10306,6 +10744,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
         : `<p class="ctk-empty">${roomId() ? '프리셋을 선택하면 테마를 설정할 수 있습니다.' : '채팅방에서 프리셋을 선택할 수 있습니다.'}</p>`}</div>`;
     panel.querySelector('.ctk-body').scrollTop = scroll;
     if (editor) panel.appendChild(editor);
+    if (dlg) panel.appendChild(dlg);
     syncFonts();
     mountMinis();
     if (S && tab === 'bg' && !gallery && !galleryFailed) loadGallery();
@@ -10353,38 +10792,46 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
   function clearGallery() {
     gallery?.forEach(g => URL.revokeObjectURL(g.url));
     gallery = null;
-    galleryFailed = false;
+    galleryFailed = '';
   }
   async function loadGallery() {
     const owner = panel;
     const loading = gallery = [];
     try {
+      if (remote()) await fbSyncImages();
       const recs = await idb('readonly', store => listRecords(store, 'images'));
       if (owner !== panel || loading !== gallery) return;
       gallery = recs.map(r => ({ id: r.id, url: URL.createObjectURL(r.blob) }));
-    } catch (_) {
+    } catch (e) {
       if (owner !== panel || loading !== gallery) return;
-      galleryFailed = true;
+      galleryFailed = remote() ? e.message : '저장된 이미지를 읽지 못했습니다. 브라우저가 이 사이트의 IndexedDB 저장소를 막고 있는지 확인해 주세요.';
     }
     if (panel && tab === 'bg') renderPanel();
   }
   function galleryHtml() {
     const add = `<button type="button" class="ctk-tile add" data-act="image-add" aria-label="이미지 추가">${icon.plus}</button><input type="file" accept="image/*" hidden data-file>`;
-    if (galleryFailed) return `<div class="ctk-gallery">${add}</div><p class="ctk-err">저장된 이미지를 읽지 못했습니다. 브라우저가 이 사이트의 IndexedDB 저장소를 막고 있는지 확인해 주세요.</p>`;
+    if (galleryFailed) return `<div class="ctk-gallery">${add}</div><p class="ctk-err">${esc(galleryFailed)}</p>`;
     const tiles = (gallery || []).map(g => {
-      const on = g.id === S.bg.imageId;
+      const on = g.id === screenBg(S).imageId;
+      const use = [g.id === S.bg.imageId && 'PC', g.id === S.bg.mobile.imageId && 'Mobile'].filter(Boolean).join('/');
       return `<div class="ctk-tile" ${on ? 'data-on' : ''}>
         <button type="button" class="ctk-tile-pick" data-act="image-pick" data-id="${g.id}" style="background-image:url('${g.url}')" aria-pressed="${on}" aria-label="${on ? '배경 해제' : '배경으로 사용'}"></button>
-        ${on ? `<span class="ctk-tile-on">${icon.check}</span>` : ''}
+        ${use ? `<span class="ctk-tile-use">${use}</span>` : ''}
         <button type="button" class="ctk-tile-x" data-act="image-delete" data-id="${g.id}" aria-label="이미지 삭제">${icon.x}</button>
       </div>`;
     }).join('');
     return `<div class="ctk-gallery">${add}${tiles}</div>`;
   }
   function bgTab() {
-    const has = !!S.bg.imageId;
+    // 지금 화면(PC/Mobile) 쪽만 조절하고, 다른 쪽은 값만 보여 준다.
+    const adjust = (title, list, bg, current) => {
+      const off = !current || !bg.imageId;
+      return section(title, sliders(list, off, 3), list.map(s => s[0]), { disabled: off });
+    };
+    const mobile = MOBILE_SCREEN.matches;
     return section('배경 이미지', galleryHtml())
-      + section('이미지 조절', sliders(SLIDERS.bgImage, !has, 3), SLIDERS.bgImage.map(s => s[0]), { disabled: !has })
+      + adjust('PC 이미지 조절', SLIDERS.bgImage, S.bg, !mobile)
+      + adjust('Mobile 이미지 조절', SLIDERS.bgMobile, S.bg.mobile, mobile)
       + section('채팅 화면', sliders(SLIDERS.bgUi, false, 1)
         + row('소설 본문 뒤 음영', toggle('bg.novelShade', S.bg.novelShade, '소설 본문 뒤 음영'))
         + sliders(SLIDERS.novel, !S.bg.novelShade, 1), ['bg.uiOpacity', 'bg.novelShade', 'bg.novelShadeStrength']);
@@ -10543,7 +10990,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     const preset = data.presets.get(id);
     const font = data.fonts.get(id);
     const rooms = kind === 'delete' ? roomCounts().get(id) || 0 : 0;
-    const imgUsers = kind === 'image-delete' ? [...data.presets.values()].filter(p => p.settings.bg.imageId === id).length : 0;
+    const imgUsers = kind === 'image-delete' ? [...data.presets.values()].filter(p => p.settings.bg.imageId === id || p.settings.bg.mobile?.imageId === id).length : 0;
     const fontUsers = kind === 'font-delete' ? [...data.presets.values()].filter(p => p.settings.font.id === id).length : 0;
     const theme = data.themes.get(id);
     const themeUsers = kind === 'theme-delete' ? [...data.presets.values()].filter(p => p.settings.theme === id).length : 0;
@@ -10594,6 +11041,122 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     if (focus) popAnchor?.focus();
     popAnchor = null;
   }
+  // Firebase: 고치거나 지우기 시작할 때 그 경로를 읽어 저장 기준(ETag)으로 삼는다.
+  const EDIT_KINDS = { rename: 'presets', delete: 'presets', 'theme-edit': 'themes', 'theme-delete': 'themes' };
+  async function openEditPop(anchor, kind, id) {
+    const k = EDIT_KINDS[kind];
+    if (remote() && id && !etags.has(`${k}/${id}`)) {
+      const owner = panel;
+      try {
+        if (k === 'presets') await fbLoadPreset(id);
+        else { const { record, etag } = await fbLoad(k, id); cacheRemote(k, id, record, etag); }
+      } catch (e) { toast(e.message); return; }
+      if (owner !== panel) return;
+      if (!data[k].has(id)) { toast('다른 기기나 탭에서 이미 삭제했습니다.'); renderPanel(); return; }
+      if (!anchor.isConnected) anchor = panel.querySelector(`[data-act="${anchor.dataset.act}"][data-id="${id}"]`) || panel;
+    }
+    openPop(anchor, kind, id);
+  }
+
+  // ── 저장소 (이 브라우저 / Firebase)
+  const FB_GUIDE = `<ol class="ctk-steps">
+    <li><b>1. 프로젝트 만들기</b><br><a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">Firebase 콘솔</a>에서 프로젝트를 만들고 <b>웹 앱 추가(&lt;/&gt;)</b>로 앱을 등록합니다. 표시되는 <code>firebaseConfig</code>의 { … }를 JSON으로 붙여넣습니다(키·문자열은 큰따옴표, 마지막 쉼표 없음). <code>apiKey</code>와 <code>databaseURL</code>만 저장합니다.</li>
+    <li><b>2. 데이터베이스 만들기</b><br>Realtime Database에서 <b>잠금 모드</b>로 데이터베이스를 만듭니다. config에 <code>databaseURL</code>이 없으면 데이터 탭 위쪽 주소를 넣습니다.</li>
+    <li><b>3. 사용자 등록</b><br>Authentication → 로그인 방법에서 <b>이메일/비밀번호</b>를 켜고, 사용자 탭에서 이 확장 전용 이메일·비밀번호를 추가합니다. 메일함이 없는 주소(예: theme@example.invalid)도 됩니다.</li>
+    <li><b>4. 연결</b><br>이메일·비밀번호를 넣고 <b>연결</b>을 누릅니다. 처음에는 보안규칙이 없어 읽기가 거절될 수 있습니다.</li>
+    <li><b>5. 보안규칙 게시</b><br>방패 버튼에서 이 계정 UID가 들어간 규칙을 복사해 Realtime Database → 규칙 탭에 게시하고 다시 <b>연결</b>합니다. 다른 확장도 같은 DB를 쓴다면 기존 규칙에 <code>${DB_NAME}</code> 항목만 합칩니다.</li>
+  </ol>`;
+  const rulesText = uid => uid ? JSON.stringify({ rules: { '.read': false, '.write': false,
+    [DB_NAME]: { '.read': `auth != null && auth.uid === '${uid}'`, '.write': `auth != null && auth.uid === '${uid}'` } } }, null, 2) : '';
+  function openStoragePop(anchor) {
+    closePop();
+    const on = remote();
+    pop = document.createElement('div');
+    popAnchor = anchor;
+    pop.className = 'ctk-pop full ctk-store';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '저장소');
+    pop.dataset.kind = 'storage';
+    pop.dataset.uid = fbSession?.uid || '';
+    const lock = on ? 'disabled' : '';
+    pop.innerHTML = `
+      <div class="ctk-store-now">${on ? icon.flame : icon.database}<div><b>${on ? 'Firebase Realtime Database' : '이 브라우저 (IndexedDB)'}</b>
+        <small>${on ? esc(`${fbSession.email} · UID ${fbSession.uid}`) : 'Firebase에 연결하면 여러 기기에서 같은 설정을 씁니다.'}</small></div></div>
+      <div class="ctk-pop-lbl"><span>firebaseConfig</span>
+        <button type="button" class="ctk-icon xs" data-act="fb-guide" aria-expanded="false" title="연동 가이드" aria-label="연동 가이드">${icon.help}</button>
+        <button type="button" class="ctk-icon xs" data-act="fb-rules" aria-expanded="false" title="보안규칙" aria-label="보안규칙">${icon.shield}</button></div>
+      <div class="ctk-guide ctk-fb-guide" data-fb-guide hidden>${FB_GUIDE}</div>
+      <div class="ctk-guide" data-fb-rules hidden><textarea class="ctk-input" readonly spellcheck="false" aria-label="보안규칙" placeholder="이메일·비밀번호로 연결을 한 번 시도하면 그 계정의 UID가 들어간 규칙이 만들어집니다."></textarea>
+        <button type="button" class="ctk-btn" data-act="rules-copy">규칙 복사</button></div>
+      <textarea class="ctk-input ctk-fb-config" data-fb-config spellcheck="false" aria-label="firebaseConfig" placeholder='{"apiKey": "…", "databaseURL": "https://…"}' ${lock}>${esc(fbConfig ? JSON.stringify(fbConfig, null, 2) : '')}</textarea>
+      <label><span>이메일</span><input class="ctk-input" type="email" data-fb-email autocomplete="username" value="${esc(fbSession?.email || '')}" ${lock}></label>
+      <label><span>비밀번호</span><input class="ctk-input" type="password" data-fb-password autocomplete="current-password" ${lock}></label>
+      <div class="ctk-pop-acts"><button type="button" class="ctk-btn" data-act="pop-cancel">닫기</button>${on
+        ? '<button type="button" class="ctk-btn" data-act="fb-disconnect">연결 해제</button>'
+        : '<button type="button" class="ctk-btn solid" data-act="fb-connect">연결</button>'}</div>`;
+    panel.appendChild(pop);
+    pop.querySelector(on ? '[data-act="pop-cancel"]' : '[data-fb-config]').focus();
+  }
+  async function storageConnect(button) {
+    const p = pop;
+    button.disabled = true;
+    try {
+      const done = await fbConnect(p.querySelector('[data-fb-config]').value,
+        p.querySelector('[data-fb-email]').value.trim(), p.querySelector('[data-fb-password]').value);
+      if (done && pop === p) { closePop(); toast('Firebase에 연결했습니다.'); }
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      button.disabled = false;
+      p.querySelector('[data-fb-password]').value = '';
+    }
+  }
+  async function storageDisconnect(button) {
+    button.disabled = true;
+    await fbDisconnect();
+    closePop();
+    toast('Firebase 연결을 해제했습니다. 이제 이 브라우저에 저장합니다. Firebase의 데이터는 그대로 남아 있습니다.');
+  }
+
+  // 데이터를 덮어쓰거나 버리는 선택. 고른 쪽은 초록(사용), 다른 쪽은 빨강(덮어씀·삭제)으로 보여 준다.
+  let dlgCancel = null;
+  function choose({ title, question, options, effect, apply }) {
+    return new Promise(resolve => {
+      if (!panel) { resolve(null); return; }
+      let choice = options[0].key;
+      const dlg = document.createElement('div');
+      dlg.className = 'ctk-pop full ctk-dlg';
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-label', title);
+      dlg.innerHTML = `<h3>${esc(title)}</h3><p>${question}</p>
+        <div class="ctk-choices" role="radiogroup" aria-label="사용할 데이터">${options.map(o => `<button type="button" class="ctk-choice" role="radio" data-choice="${o.key}">
+          <b>${o.icon}${esc(o.name)}</b><small>${esc(o.detail)}</small><span class="ctk-choice-res"></span></button>`).join('')}</div>
+        <div class="ctk-effect" aria-live="polite"></div>
+        <div class="ctk-pop-acts"><button type="button" class="ctk-btn" data-dlg="cancel">취소</button><button type="button" class="ctk-btn danger" data-dlg="apply"></button></div>`;
+      const render = () => {
+        dlg.querySelectorAll('[data-choice]').forEach(b => {
+          const on = b.dataset.choice === choice;
+          b.setAttribute('aria-checked', String(on));
+          b.querySelector('.ctk-choice-res').textContent = on ? '사용할 데이터' : options.find(o => o.key === b.dataset.choice).lost;
+        });
+        dlg.querySelector('.ctk-effect').innerHTML = effect(choice);
+        dlg.querySelector('[data-dlg="apply"]').textContent = apply(choice);
+      };
+      const finish = result => { dlg.remove(); dlgCancel = null; resolve(result); };
+      dlgCancel = () => finish(null);
+      dlg.addEventListener('click', e => {
+        e.stopPropagation();
+        const c = e.target.closest('[data-choice]');
+        if (c) { choice = c.dataset.choice; render(); return; }
+        const act = e.target.closest('[data-dlg]')?.dataset.dlg;
+        if (act) finish(act === 'apply' ? choice : null);
+      });
+      panel.appendChild(dlg);
+      render();
+      dlg.querySelector('[aria-checked="true"]').focus();
+    });
+  }
+
   async function popOk() {
     const { kind, id } = pop.dataset;
     const name = pop.querySelector('[data-pop-name]')?.value.trim();
@@ -10627,9 +11190,6 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
         if (preset) put({ ...preset, name });
       } else if (kind === 'delete') {
         remove('presets', id);
-        for (const link of await listRecords(store, 'rooms')) {
-          if (link.presetId === id) remove('rooms', link.id);
-        }
       } else if (kind === 'font-add') {
         put({ kind: 'fonts', id: uid(), name, source });
       } else if (kind === 'theme-edit') {
@@ -10644,21 +11204,8 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
         }
       } else if (kind === 'theme-delete') {
         remove('themes', id);
-        for (const preset of await listRecords(store, 'presets')) {
-          if (preset.settings.theme !== id) continue;
-          preset.settings.theme = DEFAULTS.theme;
-          preset.settings.palette = 0;
-          put(preset);
-        }
       } else {
-        const isFont = kind === 'font-delete';
-        const field = isFont ? 'font.id' : 'bg.imageId';
-        remove(isFont ? 'fonts' : 'images', id);
-        for (const preset of await listRecords(store, 'presets')) {
-          if (getPath(preset.settings, field) !== id) continue;
-          setPath(preset.settings, field, null);
-          put(preset);
-        }
+        remove(kind === 'font-delete' ? 'fonts' : 'images', id);
       }
     }, kind === 'add');
     if (editor) {
@@ -10730,16 +11277,34 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
       case 'close': closePanel(); break;
       case 'preset-add': openPop(b, 'add'); break;
       case 'preset-pick': switchPreset(d.id); break;
-      case 'preset-rename': openPop(b, 'rename', d.id); break;
-      case 'preset-delete': openPop(b, 'delete', d.id); break;
+      case 'preset-rename': openEditPop(b, 'rename', d.id); break;
+      case 'preset-delete': openEditPop(b, 'delete', d.id); break;
       case 'image-add': panel.querySelector('[data-file]').click(); break;
-      case 'image-pick': update(s => { s.bg.imageId = s.bg.imageId === d.id ? null : d.id; }); break;
+      case 'image-pick': update(s => { const bg = screenBg(s); bg.imageId = bg.imageId === d.id ? null : d.id; }); break;
       case 'image-delete': openPop(b, 'image-delete', d.id); break;
       case 'font-add': openPop(b, 'font-add'); break;
       case 'font-pick': update(s => { s.font.id = s.font.id === d.id ? null : d.id; }); break;
       case 'font-delete': openPop(b, 'font-delete', d.id); break;
-      case 'theme-edit': openPop(b, 'theme-edit', d.id); break;
-      case 'theme-delete': openPop(b, 'theme-delete', d.id); break;
+      case 'theme-edit': openEditPop(b, 'theme-edit', d.id); break;
+      case 'theme-delete': openEditPop(b, 'theme-delete', d.id); break;
+      case 'storage': openStoragePop(b); break;
+      case 'fb-guide':
+      case 'fb-rules': {
+        const open = b.getAttribute('aria-expanded') !== 'true';
+        pop.querySelectorAll('[data-act="fb-guide"],[data-act="fb-rules"]').forEach(x => x.setAttribute('aria-expanded', String(open && x === b)));
+        pop.querySelector('[data-fb-guide]').hidden = !(open && d.act === 'fb-guide');
+        pop.querySelector('[data-fb-rules]').hidden = !(open && d.act === 'fb-rules');
+        if (open && d.act === 'fb-rules') pop.querySelector('[data-fb-rules] textarea').value = rulesText(pop.dataset.uid);
+        break;
+      }
+      case 'rules-copy':
+        if (!pop.dataset.uid) { toast('이메일·비밀번호로 연결을 한 번 시도하면 그 계정의 UID가 들어간 규칙이 만들어집니다.'); break; }
+        navigator.clipboard.writeText(rulesText(pop.dataset.uid)).then(
+          () => toast('보안규칙을 복사했습니다. Firebase 콘솔의 Realtime Database → 규칙 탭에 붙여넣고 게시해 주세요.'),
+          () => toast('클립보드에 복사하지 못했습니다. 규칙 글을 직접 선택해 복사해 주세요.'));
+        break;
+      case 'fb-connect': storageConnect(b); break;
+      case 'fb-disconnect': storageDisconnect(b); break;
       case 'theme-guide': {
         const open = b.getAttribute('aria-expanded') !== 'true';
         b.setAttribute('aria-expanded', String(open));
@@ -10798,14 +11363,19 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     if (!file.type.startsWith('image/')) { toast('이미지 파일만 추가할 수 있습니다.'); return; }
     const room = roomId(), presetId = activePreset(room)?.id;
     const id = uid();
+    if (remote()) {
+      try { if (!(await fbAddImage(id, file))) return; } catch (e) { toast(e.message); return; }
+      clearGallery();
+    }
     const saved = await commit(async (store, put) => {
-      put({ kind: 'images', id, blob: file });
+      if (!remote()) put({ kind: 'images', id, blob: file });
       if (!presetId) return;
       const link = await getRecord(store, 'rooms', room);
       if (link?.presetId !== presetId) return;
       const preset = await getRecord(store, 'presets', presetId);
       if (preset) {
-        preset.settings.bg.imageId = id;
+        normalizeSettings(preset.settings);
+        screenBg(preset.settings).imageId = id;
         put(preset);
       }
     });
@@ -10917,6 +11487,7 @@ textarea.ctk-input{resize:vertical;font-family:ui-monospace,Menlo,Consolas,monos
 .ctk-tile.add:hover{color:var(--ink);background:var(--bg2)}
 .ctk-tile-pick{position:absolute;inset:0;width:100%;height:100%;background:center/cover no-repeat;border-radius:9px}
 .ctk-tile[data-on] .ctk-tile-pick{box-shadow:inset 0 0 0 2px var(--ink),inset 0 0 0 4px var(--bg)}
+.ctk-tile-use{position:absolute;left:4px;bottom:4px;padding:1px 6px;border-radius:6px;background:var(--ink);color:var(--bg);font-size:10px;font-weight:700;line-height:16px;pointer-events:none}
 .ctk-tile-on{position:absolute;left:5px;bottom:5px;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;background:var(--ink);color:var(--bg);pointer-events:none}
 .ctk-tile-x{position:absolute;top:4px;right:4px;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:rgba(0,0,0,.55);color:#fff}
 .ctk-tile-x:hover{background:var(--danger)}
@@ -10987,6 +11558,30 @@ textarea.ctk-input{resize:vertical;font-family:ui-monospace,Menlo,Consolas,monos
 .ctk-guide textarea.ctk-input{height:180px;resize:none}
 .ctk-guide .ctk-btn{align-self:flex-end}
 .ctk-cwrap{position:relative;display:grid;min-width:0}
+.ctk-head-acts{display:flex;align-items:center;gap:2px}
+.ctk-store,.ctk-dlg{overflow:auto}
+.ctk-store-now{display:flex;align-items:center;gap:10px;margin-bottom:10px;padding:10px;border-radius:10px;background:var(--bg2)}
+.ctk-store-now div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ctk-store-now small{color:var(--ink2);font-size:11px;overflow-wrap:anywhere}
+.ctk-fb-config.ctk-input{min-height:84px;resize:vertical;margin-bottom:8px}
+.ctk-fb-guide{padding:10px 12px;border-radius:10px;background:var(--bg2);font-size:12px;line-height:1.6}
+.ctk-steps{margin:0;padding-left:18px}
+.ctk-steps li+li{margin-top:6px}
+.ctk-steps a{text-decoration:underline}
+.ctk-steps code{padding:0 3px;border-radius:4px;background:var(--bg3)}
+.ctk-dlg{z-index:20}
+.ctk-dlg h3{margin-bottom:6px;font-size:15px;font-weight:700}
+.ctk-dlg>p{margin-bottom:10px;line-height:1.6}
+.ctk-choices{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ctk-choice{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);text-align:left}
+.ctk-choice b{display:flex;align-items:center;gap:6px;font-size:13px}
+.ctk-choice small{color:var(--ink2);font-size:11px}
+.ctk-choice-res{margin-top:4px;font-size:11px;font-weight:700}
+.ctk-choice[aria-checked="true"]{border-color:#4fa46a;background:rgba(79,164,106,.16)}
+.ctk-choice[aria-checked="true"] .ctk-choice-res{color:#4fa46a}
+.ctk-choice[aria-checked="false"]{border-color:var(--danger);background:rgba(229,72,77,.12)}
+.ctk-choice[aria-checked="false"] .ctk-choice-res{color:var(--danger)}
+.ctk-effect{margin-top:10px;padding:9px 11px;border-left:2px solid #c4a16b;border-radius:0 8px 8px 0;background:var(--bg2);font-size:12px;line-height:1.7}
 .ctk-card-act{position:absolute;top:9px;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:rgba(0,0,0,.55);color:#fff}
 .ctk-card-act[data-act="theme-edit"]{right:33px}
 .ctk-card-act[data-act="theme-edit"]:hover{background:rgba(0,0,0,.8)}
@@ -11006,12 +11601,8 @@ textarea.ctk-input{resize:vertical;font-family:ui-monospace,Menlo,Consolas,monos
     setStyle('ctk-base', BASE_CSS + PANEL_CSS);
     try {
       storageChannel = new BroadcastChannel(DB_NAME);
-      const loading = connectDatabase().then(async db => {
-        if (!db) return;
-        const kinds = Object.keys(data);
-        const groups = await idb('readonly', store => Promise.all(kinds.map(kind => listRecords(store, kind))));
-        groups.forEach((records, i) => records.forEach(record => data[kinds[i]].set(record.id, record)));
-      });
+      // Firebase는 IndexedDB를 이미지 캐시로만 쓰고, 방 기록은 아래 flush()의 syncRoom()에서 읽는다.
+      const loading = remote() ? connectDatabase(true) : loadLocal();
       storageChannel.onmessage = e => loading.then(() => onStorageChange(e)).catch(() => {});
       await loading;
     } catch (e) {
@@ -11035,6 +11626,7 @@ textarea.ctk-input{resize:vertical;font-family:ui-monospace,Menlo,Consolas,monos
       const m = detectMode();
       if (m !== MODE) { MODE = m; applyAll(); if (panel) renderPanel(); }
     }).observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    MOBILE_SCREEN.addEventListener('change', () => { applyAll(); if (panel) renderPanel(); });
 
     new MutationObserver(onMutations).observe(document.body, { childList: true, subtree: true });
     window.addEventListener('popstate', () => {

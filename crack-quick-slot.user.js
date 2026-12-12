@@ -293,10 +293,11 @@
         [data-cqs] > button.rounded-full.border:hover { background: var(--outline_tertiary) !important; color: var(--text_primary) !important; }
         [data-cqs] > :not(#crack-quick-slot, #crack-quick-slot-cracker, button.rounded-full.border) { zoom: .86; }
         [data-cqs="input"] { position: absolute !important; inset: 2px 0 auto 0; height: 38px; padding: 0 8px; }
+        /* 플로팅은 top layer(popover)에 띄우므로 popover 기본 모양(가운데 정렬·테두리·배경)을 지운다 */
         [data-cqs="float"] {
-            position: fixed !important; left: var(--cqs-x, 8px); top: var(--cqs-y, 8px); z-index: 50;
+            position: fixed !important; left: var(--cqs-x, 8px); top: var(--cqs-y, 8px); right: auto; bottom: auto;
             flex-wrap: wrap; width: max-content; max-width: min(100vw, var(--cqs-w, 100vw)); background: none;
-            padding: 0;
+            margin: 0; padding: 0; border: 0; overflow: visible; color: inherit;
         }
         /* 왼쪽 그룹이 떠나도 오른쪽 그룹은 오른쪽에 남긴다 */
         div.justify-between:has(> [data-cqs]) > div:last-child { margin-left: auto; }
@@ -365,7 +366,19 @@
         if (group) [group, ...group.children].forEach(el => sizeObserver.observe(el));
     }
 
+    // 플로팅 바는 top layer에 띄운다. 조상 요소의 transform·filter·backdrop-filter·overflow와 관계없이 화면 기준으로 그려진다.
+    function setTopLayer(el, on) {
+        if (on) {
+            el.popover = 'manual';
+            if (!el.matches(':popover-open')) el.showPopover();
+        } else if (el.hasAttribute('popover')) {
+            if (el.matches(':popover-open')) el.hidePopover();
+            el.removeAttribute('popover');
+        }
+    }
+
     function mountBar() {
+        if (group) setTopLayer(group, false);
         group?.removeAttribute('data-cqs');
         group?.removeAttribute('data-cqs-scroll');
         // 메시지 수정창도 같은 모양일 수 있다. 채팅 입력창은 문서에서 가장 마지막에 있다.
@@ -415,6 +428,7 @@
         settingsButton.classList.toggle('float', !!data.float);
         if (group) {
             group.setAttribute('data-cqs', data.float ? 'float' : 'input');
+            setTopLayer(group, !!data.float);
             setFloatWidth(data.float?.width);
             if (data.float) placeFloat(data.float);
             syncScroll();
@@ -488,7 +502,10 @@
     const popRoot = pop.attachShadow({ mode: 'open' });
     const card = h('div', { class: 'card', role: 'dialog', 'aria-label': '퀵슬롯바' });
     popRoot.append(h('style', {}, `${BASE_CSS}
-        :host { position: fixed; z-index: 2147483000; width: 280px; max-width: calc(100vw - 16px); }
+        :host {
+            position: fixed; inset: auto; width: 280px; max-width: calc(100vw - 16px);
+            margin: 0; padding: 0; border: 0; background: none; overflow: visible; color: inherit;
+        }
         .card {
             display: flex; flex-direction: column; max-height: inherit; overflow: hidden;
             border: 1px solid var(--text_disabled, #888); border-radius: 12px;
@@ -534,7 +551,10 @@
 
     function openPop(view) {
         popView = view;
-        if (!pop.isConnected) document.body.append(pop);
+        if (!pop.isConnected) {
+            document.body.append(pop);
+            setTopLayer(pop, true); // 플로팅 바보다 나중에 띄워 그 위에 보인다
+        }
         renderPop();
     }
 
