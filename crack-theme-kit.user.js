@@ -9359,6 +9359,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
   async function reloadData() {
     for (const cache of Object.values(data)) cache.clear();
     etags.clear();
+    listsLoad = imagesSync = null;
     clearGallery();
     try {
       if (remote()) {
@@ -9374,7 +9375,7 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
 
   // ───────────────────────── Firebase Realtime Database ─────────────────────────
   // 연결 정보는 Tampermonkey 저장소에만 둔다(사이트의 다른 스크립트가 읽지 못한다).
-  // 읽기: 채팅방에 들어오면 그 방의 연결·프리셋(+테마·폰트)만, 설정창을 열면 목록 표시용 전체 목록을 읽는다.
+  // 읽기: 채팅방에 들어오면 그 방의 연결·프리셋(+테마·폰트)만, 설정창을 처음 열 때 목록 표시용 전체 목록을 한 번 읽는다.
   // 저장: 경로를 직접 읽거나 저장한 응답에서 받은 ETag로만 조건부 저장한다. 저장 직전에 다시 읽지 않는다.
   const FB_CONFIG = 'firebase-config', FB_SESSION = 'firebase-session';
   const FB_ROOT = `${DB_NAME}/${DATA_VERSION}`;
@@ -9498,8 +9499,10 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
       if (record && !etags.has(`${kind}/${id}`)) data[kind].set(id, record);
     }
   }
-  async function fbLoadLists() {
-    await Promise.all(FB_LIST_KINDS.map(fbList));
+  // 목록과 이미지 키는 페이지당 한 번만 읽는다(저장소를 바꾸면 reloadData에서 다시). 실패하면 다음에 다시 시도한다.
+  let listsLoad = null, imagesSync = null;
+  function fbLoadLists() {
+    return listsLoad ??= Promise.all(FB_LIST_KINDS.map(fbList)).catch(e => { listsLoad = null; throw e; });
   }
   // 프리셋을 쓰기 시작할 때 읽는다. 테마·폰트를 함께 받아 두어야 읽을 때 검증에서 기본값으로 바뀌지 않는다.
   async function fbLoadPreset(id) {
@@ -9555,7 +9558,10 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
     await idb('readwrite', store => { store.put({ kind: 'images', id, blob }); });
     return blob;
   }
-  async function fbSyncImages() {
+  function fbSyncImages() {
+    return imagesSync ??= fbSyncImageKeys().catch(e => { imagesSync = null; throw e; });
+  }
+  async function fbSyncImageKeys() {
     const r = await fbRequest('GET', await fbUrl('images', '&shallow=true'));
     fbCheck(r);
     const keys = new Set(Object.keys(r.data || {}));
