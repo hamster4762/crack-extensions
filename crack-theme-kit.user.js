@@ -2,7 +2,7 @@
 // @name         Crack Theme Kit (배경·테마)
 // @namespace    crack-theme-kit
 // @description  크랙 채팅 화면에 배경 이미지와 테마를 적용합니다. 채팅방마다 사용할 프리셋을 선택할 수 있습니다. (version 관리방식: 데이터스키마변경.크랙UI변경.기능추가및수정.버그수정)
-// @version      1.0.1.1
+// @version      1.0.1.2
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
@@ -192,7 +192,6 @@ html.ctk-bg-active[data-ctk-ui-style="glass"][data-ctk-theme="dark"] [data-ctk-s
 html.ctk-bg-active [data-ctk-input-host]{
         background-color: transparent !important;
         background-image: none !important;
-        padding-bottom: var(--ctk-input-bottom, 16px) !important;
       }
 html.ctk-bg-active [data-ctk-input-scroll] div[class*="bg-bg_screen"]:has([data-ctk-input-box]){
         background-color: transparent !important;
@@ -9761,7 +9760,6 @@ html.ctk-bg-active[data-ctk-ui-style][data-ctk-markdown-decor="on"] main [data-c
       '--ctk-ui-medium-alpha': String(0.22 + rate * 0.3),
       '--ctk-glass-blur': Math.round(2 + (1 - rate) * 22) + 'px',
       '--ctk-theme-surface-alpha': String(ui),
-      '--ctk-input-bottom': '16px',
       '--ctk-chat-dark-alpha': Math.min(1, ui * (0.3 / 0.86)).toFixed(4),
       '--ctk-novel-shade-dark-alpha': shade,
       '--ctk-novel-shade-light-alpha': shade,
