@@ -2,7 +2,7 @@
 // @name         크랙 로그 캡처&꾸미기
 // @namespace    https://crack.wrtn.ai/
 // @icon         data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20x%3D%223%22%20y%3D%225%22%20width%3D%2218%22%20height%3D%2215%22%20rx%3D%223%22%2F%3E%3Cpath%20d%3D%22m8%205%201-3h6l1%203%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212.5%22%20r%3D%224%22%2F%3E%3C%2Fsvg%3E
-// @version      1.3.1
+// @version      1.3.2
 // @description  채팅의 화면 서식을 유지하여 편집하고 이미지로 저장합니다. (version 관리방식: 크랙UI변경.기능추가및수정.버그수정)
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
@@ -41,7 +41,7 @@
  * │     ├─ captureSize: 'compact' | 'wide'
  * │     ├─ showUser, showCode, showImages, showDividers, showRoles: boolean
  * │     ├─ user, character: string (역할명 문구)
- * │     ├─ divider: 'line' | 'double' | 'dashed' | 'diamond'
+ * │     ├─ divider: 'line' | 'double' | 'dashed' | 'diamond' | 'source'(원본 화면의 가름선, 없으면 가름선 없음)
  * │     ├─ paper: string | null (종이 색, null=원문 유지)
  * │     ├─ pattern: PATTERNS의 키 | 'photo'(배경 사진) | 'screen'(화면 배경, 지금 채팅방의 배경을 씀). 사진이 있는데 무늬 값이면 이전 테마이므로 'photo'로 읽는다
  * │     ├─ patternColor: string (무늬 색) · patternOpacity: number (0~1, 무늬 농도)
@@ -448,6 +448,17 @@
         copyStyle(node, decoration, computed, context, name);
         decoration.textContent = text; decoration.dataset.rkPseudo = 'true';
         return decoration;
+    }
+    // 원본 화면이 메시지 묶음 사이에 그린 가름선(묶음 요소의 ::before)을 복사한다. 그려진 것이 없으면 null.
+    function sourceDivider(bubble, context) {
+        const group = bubble.closest('[data-message-group-id]');
+        if (!group) return null;
+        const style = getComputedStyle(group, '::before');
+        const painted = pseudoContent(style.content)?.trim() || style.backgroundImage !== 'none' || ['top', 'bottom'].some(side => parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0);
+        if (!painted || style.display === 'none') return null;
+        const divider = pseudoClone(group, '::before', context);
+        if (divider) divider.dataset.rkSourceRule = 'true';
+        return divider;
     }
     function cloneDisplayed(node, context, definition = false, narration = false, selected = false, preserveLayout = false) {
         selected = selected || !!context.units?.has(node);
@@ -1016,7 +1027,7 @@
         .message[data-role=user]>.role{margin-left:auto}
         .rule,.divider-sample{--rule-color:#a4ada0;display:block;height:1px;background:var(--rule-color);position:relative}
         .rule{width:96px;max-width:100%;margin:22px auto}
-        .divider-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+        .divider-options{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
         .divider-choice{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-width:0;padding:9px 6px;border:1px solid var(--line);border-radius:7px;font-size:10px;color:#66765d}
         .divider-choice[aria-pressed=true]{border-color:var(--accent);background:#eef3e8}
         .divider-preview{display:flex;align-items:center;width:100%;height:12px}
@@ -1024,6 +1035,9 @@
         [data-divider=double] .rule,[data-divider=double] .divider-sample{height:5px;background:none;border-top:1px solid var(--rule-color);border-bottom:1px solid var(--rule-color)}
         [data-divider=dashed] .rule,[data-divider=dashed] .divider-sample{background:none;border-top:1px dashed var(--rule-color)}
         [data-divider=diamond] .rule:after,[data-divider=diamond] .divider-sample:after{content:"";position:absolute;left:calc(50% - 3px);top:-2px;width:6px;height:6px;background:var(--rule-color);transform:rotate(45deg)}
+        [data-divider=source] .rule,[data-divider=source] .divider-sample{width:auto;height:auto;margin:0;background:none}
+        [data-divider=source] .divider-sample{display:flex;justify-content:center;width:100%;overflow:hidden;font-size:9px;color:#9aa595}
+        .page:not([data-divider=source]) .rule>[data-rk-source-rule],.page[data-divider=source] .rule:not(:has(>[data-rk-source-rule])){display:none!important}
         .page.colored-paper [data-rk-code]{display:block!important;border:1px solid color-mix(in srgb,var(--dialogue-color,var(--body-color)) 50%,transparent)!important;border-radius:6px!important;padding:12px 16px!important;overflow:hidden!important}
         .page.colored-paper [data-rk-code],.page.colored-paper [data-rk-code] :not([data-rk-mark]){background-color:transparent!important;background-image:none!important}
         .page.colored-paper [data-rk-code] [data-rk-code],.page.colored-paper [data-rk-code-body]{display:block!important;position:static!important;transform:none!important;border:0!important;border-radius:0!important;padding:0!important;margin:0!important;min-height:0!important;height:auto!important}
@@ -1235,7 +1249,7 @@
             <button class="icon floating save" id="export" aria-label="이미지 저장" title="이미지 저장">${icon('download')}</button>
             <div class="dock"><nav class="toolbar" aria-label="편집 도구">${tool('undo', '실행 취소')}${tool('redo', '다시 실행')}<span class="separator"></span>${tool('theme', '테마')}${tool('source', '대화')}${tool('paper', '배경')}${tool('font', '글자')}<span class="separator"></span>${tool('title', '제목')}${tool('sticker', '스티커')}${tool('text', '텍스트 상자')}</nav>
             <section class="popover" id="panel-theme" hidden>${head('테마')}<div class="field">기본 테마</div><div class="theme-grid" id="default-themes"></div><div class="settings-section"><div class="panel-head"><h2>사용자 테마</h2><button class="icon" id="add-theme" aria-label="현재 설정을 테마로 등록" title="현재 설정을 테마로 등록">${icon('plus')}</button></div><form id="theme-form" hidden><label class="field" for="theme-name">테마 이름</label><input class="input" id="theme-name" maxlength="60" required><div class="row" style="margin:10px 0"><button class="secondary" id="cancel-theme" type="button">취소</button><button class="primary" type="submit">등록</button></div></form><div class="status-text" id="empty-themes">등록한 테마가 없습니다.</div><div class="theme-grid" id="user-themes"></div></div></section>
-            <section class="popover" id="panel-source" hidden>${head('대화')}<div class="field" id="capture-size-label">크기</div><div class="tabs" id="capture-sizes" role="group" aria-labelledby="capture-size-label"><button type="button" data-capture-size="compact" aria-pressed="false">컴팩트 480px</button><button type="button" data-capture-size="wide" aria-pressed="true">와이드 760px</button></div>${toggle('show-user', '유저 입력')}${toggle('show-code', '코드블럭')}${toggle('show-images', '이미지')}${toggle('show-dividers', '가름선')}${toggle('show-roles', '역할명')}<div class="settings-section"><label class="field" for="user-label">유저 문구</label><input class="input" id="user-label" maxlength="60"><label class="field" for="character-label">캐릭터 문구</label><input class="input" id="character-label" maxlength="60"><div class="field" id="divider-label">가름선 디자인</div><div class="divider-options" id="divider-options" role="group" aria-labelledby="divider-label">${[['line', '실선'], ['double', '이중선'], ['dashed', '점선'], ['diamond', '다이아몬드']].map(([id, label]) => `<button type="button" class="divider-choice" data-divider-choice="${id}" data-divider="${id}" aria-pressed="false"><span class="divider-preview" aria-hidden="true"><span class="divider-sample"></span></span><span>${label}</span></button>`).join('')}</div></div></section>
+            <section class="popover" id="panel-source" hidden>${head('대화')}<div class="field" id="capture-size-label">크기</div><div class="tabs" id="capture-sizes" role="group" aria-labelledby="capture-size-label"><button type="button" data-capture-size="compact" aria-pressed="false">컴팩트 480px</button><button type="button" data-capture-size="wide" aria-pressed="true">와이드 760px</button></div>${toggle('show-user', '유저 입력')}${toggle('show-code', '코드블럭')}${toggle('show-images', '이미지')}${toggle('show-dividers', '가름선')}${toggle('show-roles', '역할명')}<div class="settings-section"><label class="field" for="user-label">유저 문구</label><input class="input" id="user-label" maxlength="60"><label class="field" for="character-label">캐릭터 문구</label><input class="input" id="character-label" maxlength="60"><div class="field" id="divider-label">가름선 디자인</div><div class="divider-options" id="divider-options" role="group" aria-labelledby="divider-label">${[['line', '실선'], ['double', '이중선'], ['dashed', '점선'], ['diamond', '다이아'], ['source', '원본 유지']].map(([id, label]) => `<button type="button" class="divider-choice" data-divider-choice="${id}" data-divider="${id}" aria-pressed="false"><span class="divider-preview" aria-hidden="true"><span class="divider-sample"></span></span><span>${label}</span></button>`).join('')}</div></div></section>
             <section class="popover" id="panel-paper" hidden>${head('배경')}<div class="pattern-grid" id="patterns"></div><input id="background-file" type="file" accept="image/*" hidden><div id="paper-colors"><div class="field">종이 색</div>${swatches('paper', ['#17191c', '#fff8e6', '#ffffff', '#edf2e9', '#f7e9e5'], '종이 색')}</div><div id="pattern-colors"><div class="field">무늬 색</div>${swatches('pattern', ['#91ac98', '#9eb9d4', '#cd9f8b', '#b3a0c2', '#b6a084'], '무늬 색')}${range('pattern-opacity', '무늬 농도', 0, 1, .05)}</div><fieldset id="photo-controls" hidden>${range('photo-size', '사진 크기', 1, 3, .01)}${range('photo-x', '가로 위치', 0, 100, 1)}${range('photo-y', '세로 위치', 0, 100, 1)}<button class="secondary wide" id="change-photo">${icon('image')}다른 사진 선택</button></fieldset></section>
             <section class="popover" id="panel-font" hidden>${head('글자·간격·여백', `<button class="icon" id="reset-font" aria-label="글자·간격·여백 초기화" title="글자·간격·여백 초기화">${icon('reset')}</button>`)}<label class="field" for="font-family">본문 글꼴</label><div class="row"><select id="font-family" class="input"></select><button class="icon" id="add-font" aria-label="웹폰트 추가" title="웹폰트 추가">${icon('plus')}</button></div><div class="font-preview" id="font-preview">가나다라마바사 ABC 123</div><div class="status-text" id="font-status" role="status"></div>${textColor('narration', '지문 색')}${textColor('dialogue', '대사 색')}${range('font-size', '글자 크기', 12, 30, 1)}${range('letter-spacing', '자간', -.05, .15, .01)}${range('line-height', '줄 간격', 1.2, 2.8, .05)}${range('paragraph-spacing', '문단 간격', 0, 2.4, .05)}${range('page-padding', '종이 여백', 0, 80, 1)}</section>
             <section class="popover" id="panel-title" hidden>${head('제목')}<form id="title-form"><label class="field" for="title-value">제목</label><textarea id="title-value" class="input" rows="4" placeholder="제목 입력"></textarea><div class="row" style="margin-top:14px"><button class="secondary" id="remove-title" type="button">${icon('trash')}삭제</button><button class="primary" type="submit" style="flex:1">적용</button></div></form></section>
@@ -2321,7 +2335,11 @@
                 context.units = null; context.branches = null; context.clones = null;
                 if (!wrapper.textContent.trim() && !wrapper.querySelector('img,svg,hr,pre,table')) continue;
                 const only = markContentBlocks(wrapper); if (only) section.dataset.rkOnly = only;
-                if (messages.children.length) { const rule = d.createElement('div'); rule.className = 'rule'; section.appendChild(rule); }
+                if (messages.children.length) {
+                    const rule = d.createElement('div'); rule.className = 'rule';
+                    const divider = sourceDivider(bubble, context); if (divider) rule.appendChild(d.importNode(divider, true));
+                    section.appendChild(rule);
+                }
                 section.append(label, wrapper); messages.appendChild(section);
             }
             if (!messages.children.length) throw new Error('선택한 구간에 표시할 내용이 없습니다.');
@@ -2341,6 +2359,13 @@
             // 아직 글꼴을 바꾸기 전이라 계산된 글꼴이 원문 그대로다. 지문이 없으면 대사 글꼴을 쓴다.
             const sourceText = messages.querySelector('[data-rk-text=narration]') || messages.querySelector('[data-rk-text=dialogue]');
             if (sourceText) sourceFont = w.getComputedStyle(sourceText).fontFamily;
+            // '원본 유지' 미리보기: 가져온 원본 가름선을 미리보기 높이에 맞춰 줄여 보여준다.
+            const dividerSample = $('[data-divider-choice=source] .divider-sample'), sourceRule = messages.querySelector('[data-rk-source-rule]');
+            if (sourceRule) {
+                const copy = sourceRule.cloneNode(true); copy.style.margin = '0';
+                copy.style.zoom = String(Math.min(1, 12 / (parseFloat(copy.style.height) || 12)));
+                dividerSample.appendChild(copy);
+            } else dividerSample.textContent = '없음';
             fontOptions(); makeChoices(); themeChoices(); showStickers('도형'); render();
             await loadUsedFonts(page, d);
             if (!frame.isConnected) return;
