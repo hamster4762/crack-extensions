@@ -369,7 +369,7 @@
         return values;
     }
     function copyStyle(source, target, styles, context, pseudo = false, preserveLayout = false) {
-        const layout = pseudo ? layoutValues(source, pseudo, ['width', 'height'])
+        const layout = pseudo ? layoutValues(source, pseudo, ['width', 'height', 'top', 'right', 'bottom', 'left'])
             : ['grid', 'inline-grid'].includes(styles.display) ? layoutValues(source, null, ['grid-template-columns', 'grid-template-rows']) : null;
         for (const name of STYLE_PROPERTIES) {
             if (name === 'content') continue;
@@ -440,9 +440,22 @@
         if (value === 'none' || value === 'normal') return null;
         return [...value.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)].map(match => (match[1] ?? match[2]).replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/\\(["'\\])/g, '$1')).join('');
     }
+    function pseudoClone(node, name, context) {
+        const computed = node.ownerDocument.defaultView.getComputedStyle(node, name);
+        const text = pseudoContent(computed.content);
+        if (text === null || computed.display === 'none') return null;
+        const decoration = document.createElement('span');
+        copyStyle(node, decoration, computed, context, name);
+        decoration.textContent = text; decoration.dataset.rkPseudo = 'true';
+        return decoration;
+    }
     function cloneDisplayed(node, context, definition = false, narration = false, selected = false, preserveLayout = false) {
         selected = selected || !!context.units?.has(node);
-        if (!definition && context.units && !selected && !context.branches.has(node)) return null;
+        if (!definition && context.units && !selected && !context.branches.has(node)) {
+            // 숨긴 요소(visibility:hidden)는 보이지 않아도 자리를 차지하므로, 원본 배치를 유지하려고 선택 밖이어도 복사한다.
+            if (node.nodeType !== Node.ELEMENT_NODE || node.ownerDocument.defaultView.getComputedStyle(node).visibility === 'visible') return null;
+            selected = true;
+        }
         if (node.nodeType === Node.TEXT_NODE) {
             const value = node.nodeValue;
             if (!value.trim() || definition) return document.createTextNode(value);
@@ -464,7 +477,7 @@
         const view = node.ownerDocument.defaultView;
         const styles = view.getComputedStyle(node);
         const isNarration = narration || tag === 'em' || tag === 'i' || /^(italic|oblique)/.test(styles.fontStyle);
-        if (!inDefinition && (styles.display === 'none' || styles.visibility === 'hidden' || styles.visibility === 'collapse')) return null;
+        if (!inDefinition && styles.display === 'none') return null;
         preserveLayout = preserveLayout || ['flex', 'inline-flex', 'grid', 'inline-grid'].includes(styles.display);
         if (tag === 'slot') {
             const fragment = document.createDocumentFragment();
@@ -500,6 +513,7 @@
             if (tag === 'img') clone.src = node.currentSrc || node.src;
         }
         copyStyle(node, clone, styles, context, false, preserveLayout);
+        context.clones?.set(node, clone);
         if (isNarration) clone.style.opacity = `var(--narration-opacity, ${styles.opacity})`;
         if (inDefinition) clone.style.removeProperty('display');
         const previousSVG = context.svgClone, previousSourceSVG = context.svgSource;
@@ -528,14 +542,7 @@
             }
         }
         if (tag === 'hr') clone.dataset.rkSourceDivider = 'true';
-        const appendPseudo = name => {
-            const computed = view.getComputedStyle(node, name);
-            const text = pseudoContent(computed.content);
-            if (text === null || computed.display === 'none') return;
-            const decoration = document.createElement('span');
-            copyStyle(node, decoration, computed, context, name);
-            decoration.textContent = text; decoration.dataset.rkPseudo = 'true'; clone.appendChild(decoration);
-        };
+        const appendPseudo = name => { const decoration = pseudoClone(node, name, context); if (decoration) clone.appendChild(decoration); };
         if (node.namespaceURI !== 'http://www.w3.org/2000/svg') appendPseudo('::before');
         if (node.shadowRoot) {
             node.shadowRoot.querySelectorAll('style,link[rel="stylesheet"]').forEach(element => { if (element.sheet) context.sheets.add(element.sheet); });
@@ -652,6 +659,47 @@
         const left = Math.min(...rects.map(rect => rect.left)), top = Math.min(...rects.map(rect => rect.top));
         const right = Math.max(...rects.map(rect => rect.right)), bottom = Math.max(...rects.map(rect => rect.bottom));
         return [{ left, top, right, bottom, width: right - left, height: bottom - top }];
+    }
+    // 같은 모양의 상자를 빈틈없이 위아래로 붙여 한 창처럼 그린 묶음을 문단 선택으로 중간에서 자르면,
+    // 잘린 쪽 끝을 묶음의 실제 끝 상자 모양(모서리·테두리·여백, 그 끝에 붙은 장식)으로 닫는다.
+    const EDGE_STYLES = {
+        top: ['border-top-left-radius', 'border-top-right-radius', 'border-top', 'padding-top', 'margin-top'],
+        bottom: ['border-bottom-left-radius', 'border-bottom-right-radius', 'border-bottom', 'padding-bottom', 'margin-bottom'],
+    };
+    function closeCutRun(bubble, node, side, context) {
+        const elements = [];
+        const collect = parent => { for (const child of [...(parent.shadowRoot?.children || []), ...parent.children]) { elements.push(child); collect(child); } };
+        collect(bubble);
+        const near = (a, b) => Math.abs(a - b) < 1;
+        // 상태 클래스(연속·처음·끝 등)는 상자마다 달라서, 버블까지의 태그 경로가 같은 상자를 같은 모양으로 본다.
+        const path = element => { const names = []; for (let current = element; current && current !== bubble; current = composedParent(current)) names.push(current.localName); return names.join('<'); };
+        const neighbor = element => {
+            const rect = element.getBoundingClientRect(), shape = path(element);
+            return elements.find(other => {
+                if (other === element || path(other) !== shape) return false;
+                const next = other.getBoundingClientRect();
+                return next.height > 0 && near(next.left, rect.left) && near(next.right, rect.right) && (side === 'bottom' ? near(next.top, rect.bottom) : near(next.bottom, rect.top));
+            });
+        };
+        const [edge, opposite] = side === 'bottom' ? ['bottom', 'top'] : ['top', 'bottom'];
+        for (let source = composedParent(node); source && source !== bubble; source = composedParent(source)) {
+            const clone = context.clones.get(source);
+            if (!clone) continue;
+            const styles = getComputedStyle(source);
+            const painted = styles.backgroundImage !== 'none' || (styles.backgroundColor !== 'transparent' && !/rgba\([^)]*,\s*0\s*\)/.test(styles.backgroundColor));
+            if (!painted) continue;
+            let end = source;
+            for (let next; (next = neighbor(end));) end = next;
+            if (end === source) continue;
+            const last = getComputedStyle(end);
+            for (const name of EDGE_STYLES[side]) clone.style.setProperty(name, compatibleColors(last.getPropertyValue(name), context));
+            for (const name of ['::before', '::after']) {
+                const inset = layoutValues(end, name, ['position', edge, opposite]);
+                if (!['absolute', 'fixed'].includes(inset.get('position')) || inset.get(edge) === 'auto' || inset.get(opposite) !== 'auto') continue;
+                const decoration = pseudoClone(end, name, context);
+                if (decoration) name === '::before' ? clone.prepend(decoration) : clone.append(decoration);
+            }
+        }
     }
 
     let picking = null;
@@ -2261,14 +2309,16 @@
                 context.units = null; context.branches = null;
                 if (entry.units) {
                     if (entry.units.some(node => !node.isConnected || !withinBubble(bubble, node))) throw new Error('선택한 문단이 사라졌습니다. 다시 선택해주세요.');
-                    context.units = new Set(entry.units); context.branches = new WeakSet();
+                    context.units = new Set(entry.units); context.branches = new WeakSet(); context.clones = new Map();
                     for (const unit of entry.units) for (let node = unit; node; node = composedParent(node)) {
                         context.branches.add(node);
                         if (node === bubble) break;
                     }
                 }
-                const clone = cloneDisplayed(bubble, context); if (clone) wrapper.appendChild(d.importNode(clone, true));
-                context.units = null; context.branches = null;
+                const clone = cloneDisplayed(bubble, context);
+                if (clone && entry.units) { closeCutRun(bubble, entry.units[0], 'top', context); closeCutRun(bubble, entry.units.at(-1), 'bottom', context); }
+                if (clone) wrapper.appendChild(d.importNode(clone, true));
+                context.units = null; context.branches = null; context.clones = null;
                 if (!wrapper.textContent.trim() && !wrapper.querySelector('img,svg,hr,pre,table')) continue;
                 const only = markContentBlocks(wrapper); if (only) section.dataset.rkOnly = only;
                 if (messages.children.length) { const rule = d.createElement('div'); rule.className = 'rule'; section.appendChild(rule); }
